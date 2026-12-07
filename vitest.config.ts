@@ -7,7 +7,9 @@ const specs =
     ? ['tests/*.spec.ts']
     : variant === 'deadline-clock'
       ? ['tests/deadline-clock/**/*.spec.ts']
-      : ['tests/**/*.spec.ts']
+      : variant === 'exact-clock'
+        ? ['tests/exact-clock/**/*.spec.ts']
+        : ['tests/**/*.spec.ts']
 
 export const shared = {
   // The runs drawn from a seed take a moment, and longer on a slow machine: a minute is for one that never comes to

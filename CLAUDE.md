@@ -23,15 +23,25 @@ and this file holds internal design details, vocabulary, proof-domain bounds, an
     re-exports only the public `@apackdev/clock/deadline-clock` contract (keeping `clockInternals` internal).
   - `src/deadline-clock-testing.ts` wraps deadline `ClockController` with the same exact `BigInt` progression
     coordinate, forward-predicate wait search, exact closed-form wall-deadline reachability, and active-target `advance()`.
+- **Exact variant (`@apackdev/clock/exact-clock` & `@apackdev/clock/exact-clock/testing`, experimental):**
+  - `src/exact.ts` holds package-internal `2^-1074` ms `BigInt` arithmetic (`floatToExact`, `exactToFloat`,
+    `exactToFloor`, `bitLength`, `MAX_EXACT`, `MS_UNIT`, and internal `exactMonotonicSources` adapter).
+  - `src/exact-clock.ts` implements the exact-core `ClockController` (`due: bigint`, exact active-time accounting,
+    nearest-even `monotonic()` projection). `src/exact-clock-index.ts` re-exports only the public contract.
+  - `src/exact-clock-testing.ts` wraps exact `ClockController` through `exactMonotonicSources` with exact-increment
+    `advance(ms)` and closed-form wake calculation.
 - **Specs & verification:**
   - `tests/clock.spec.ts`, `tests/testing.spec.ts`, `tests/conformance.spec.ts`, `tests/proof.spec.ts`,
     `tests/model.spec.ts`, `tests/contracts.spec.ts`, `tests/worker.spec.ts` cover the default variant.
   - `tests/support/conformance.ts`, `tests/support/numerical-oracle.ts`, and `tests/support/orderings-compat.ts` hold
     shared conformance & stopping-state invariants, an independent numerical boundary oracle (without importing
     production arithmetic helpers), and a pinned `@apackdev/orderings` common-profile compatibility fixture run against
-    both variants.
+    both `Number`-based variants.
   - `tests/deadline-clock/` holds the deadline-clock variant specs plus the cross-variant differential conformance
-    suite (`differential.spec.ts`), scoped via `CLOCK_VARIANT=clock|deadline-clock|all` in `vitest.config.ts`,
+    suite (`differential.spec.ts`).
+  - `tests/exact-clock/` holds the exact-clock unit, contract, rational-oracle model, bounded-proof, testing, and
+    worker suites (`exact.spec.ts`, `exact-contract.spec.ts`, etc.).
+  - Variant scoping uses `CLOCK_VARIANT=clock|deadline-clock|exact-clock|all` in `vitest.config.ts`,
     `stryker.config.mjs`, and `.github/workflows/ci.yml`.
 - `docs/temporal-contract.md` is the canonical contract; `docs/deferred/` records variant history.
 - `scripts/` is what CI and a release run: build determinism, size ceilings, and deterministic complexity/resource
