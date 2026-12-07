@@ -31,8 +31,8 @@ export interface ClockSleepOptions {
 
 /**
  * Thrown by `after`, or rejected from `sleep`, once the clock is closed.
- * Match by `error instanceof Error && error.name === 'ClockClosedError'` rather than `instanceof` across realms or
- * duplicate package copies.
+ * Match structurally by name (`typeof error === 'object' && error !== null && 'name' in error && error.name === 'ClockClosedError'`)
+ * rather than `instanceof`, so checks work across realms and duplicate package copies.
  */
 export class ClockClosedError extends Error {
   constructor() {
@@ -189,8 +189,8 @@ const makeTurns = (): { readonly turn: ClockSources['turn']; close(): void } => 
 
 /** Package-internal hooks used by `@apackdev/clock/testing`; never re-exported from `@apackdev/clock`. */
 export interface ClockInternal {
-  /** Exact active monotonic deadline of the earliest waiting entry (only called while a timer is armed). */
-  readonly nextDue: () => number
+  /** Stored active monotonic deadline of the earliest waiting entry, or `undefined` when nothing waits. */
+  readonly nextDue: () => number | undefined
   /** Active monotonic time accumulated up to the most recent resume. */
   readonly activeBase: () => number
   /** Raw `from.monotonic()` reading at the most recent resume. */
@@ -269,10 +269,11 @@ export class ClockController {
       cancel()
     }
 
-    const monotonic: Clock['monotonic'] = () => activeBase + ((suspended ?? from.monotonic()) - resumeAnchor)
+    const monotonicAt = (raw: number): number => Math.min(activeBase + (raw - resumeAnchor), raw)
+    const monotonic: Clock['monotonic'] = () => monotonicAt(suspended ?? from.monotonic())
 
     const finishSuspend = (since: number, at: number): void => {
-      activeBase += since - resumeAnchor
+      activeBase = monotonicAt(since)
       resumeAnchor = at
       suspended = undefined
     }
@@ -392,7 +393,7 @@ export class ClockController {
     }
     this.close = close
     clockInternals.set(this, {
-      nextDue: () => heap[0]!.due,
+      nextDue: () => heap[0]?.due,
       activeBase: () => activeBase,
       resumeAnchor: () => resumeAnchor,
       dispatched: () => dispatched,

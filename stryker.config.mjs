@@ -8,7 +8,7 @@ const mutate =
   variant === 'clock'
     ? ['src/clock.ts', 'src/testing.ts', 'src/index.ts']
     : variant === 'full-clock'
-      ? ['src/full-clock.ts', 'src/full-clock-testing.ts']
+      ? ['src/full-clock.ts', 'src/full-clock-index.ts', 'src/full-clock-testing.ts']
       : ['src/**/*.ts']
 
 export default {

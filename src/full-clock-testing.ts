@@ -104,9 +104,10 @@ export class TestClock {
   /**
    * Advances virtual time by at least exact `ms` (finite non-negative) and, while active, to the first instant where
    * active monotonic time reaches `monotonic() + ms` (the same numeric target `after(ms)` uses), jumping event-by-event
-   * across due callbacks and flushing microtasks after each. The endpoint is frozen before dispatch and is completely
-   * independent of queued callbacks; a fresh `after(ms)` or `sleep(ms)` becomes due while the clock remains active,
-   * though numeric resolution may require additional progress past exact `ms`.
+   * across due callbacks and flushing microtasks after each. The endpoint is frozen before dispatch and is independent
+   * of queued callbacks; a fresh `after(ms)` or `sleep(ms)` becomes due while the clock remains active, though numeric
+   * resolution may require additional progress past exact `ms` (so splitting active `advance()` calls need not preserve
+   * the combined endpoint).
    * Throws `RangeError` if `ms` is invalid, the endpoint reaches `>= 2^1024`, or `maxSteps` is exceeded.
    * If a callback throws, advancement stops at that callback's timestamp and the error rejects this promise.
    */
@@ -202,7 +203,7 @@ export class TestClock {
     })
     const internal = clockInternals.get(controller)!
 
-    const activeAtRaw = (raw: number): number => internal.activeBase() + (raw - internal.resumeAnchor())
+    const activeAtRaw = (raw: number): number => Math.min(internal.activeBase() + (raw - internal.resumeAnchor()), raw)
 
     /**
      * Least exact time `t >= nowT` where the active monotonic timeline reaches `due`, or `undefined` when none waits.

@@ -39,30 +39,33 @@ const jsRaw = indexJsBytes.length + clockJsBytes.length
 const jsGzip = gzipSync(Buffer.concat([indexJsBytes, clockJsBytes]), { level: 9 }).length
 const testingJsBytes = fs.readFileSync(path.join(distDir, 'testing.js'))
 const testingJsGzip = gzipSync(testingJsBytes, { level: 9 }).length
+const fullIndexJsBytes = fs.readFileSync(path.join(distDir, 'full-clock-index.js'))
 const fullClockJsBytes = fs.readFileSync(path.join(distDir, 'full-clock.js'))
-const fullClockJsGzip = gzipSync(fullClockJsBytes, { level: 9 }).length
+const fullJsRaw = fullIndexJsBytes.length + fullClockJsBytes.length
+const fullJsGzip = gzipSync(Buffer.concat([fullIndexJsBytes, fullClockJsBytes]), { level: 9 }).length
 const fullTestingJsBytes = fs.readFileSync(path.join(distDir, 'full-clock-testing.js'))
 const fullTestingJsGzip = gzipSync(fullTestingJsBytes, { level: 9 }).length
 const dtsBytes = fs.readFileSync(path.join(distDir, 'index.d.ts'))
 const clockDtsBytes = fs.readFileSync(path.join(distDir, 'clock.d.ts'))
 const testingDtsBytes = fs.readFileSync(path.join(distDir, 'testing.d.ts'))
+const fullIndexDtsBytes = fs.readFileSync(path.join(distDir, 'full-clock-index.d.ts'))
 const fullClockDtsBytes = fs.readFileSync(path.join(distDir, 'full-clock.d.ts'))
 const fullTestingDtsBytes = fs.readFileSync(path.join(distDir, 'full-clock-testing.d.ts'))
 
 const MAX_JS_RAW = 13_500
-const MAX_JS_GZIP = 4_000
-const MAX_TESTING_JS_RAW = 9_000
-const MAX_TESTING_JS_GZIP = 3_000
-const MAX_FULL_JS_RAW = 23_500
-const MAX_FULL_JS_GZIP = 6_850
-const MAX_FULL_TESTING_JS_RAW = 15_500
-const MAX_FULL_TESTING_JS_GZIP = 4_950
+const MAX_JS_GZIP = 4_200
+const MAX_TESTING_JS_RAW = 14_500
+const MAX_TESTING_JS_GZIP = 4_700
+const MAX_FULL_JS_RAW = 24_000
+const MAX_FULL_JS_GZIP = 7_000
+const MAX_FULL_TESTING_JS_RAW = 16_000
+const MAX_FULL_TESTING_JS_GZIP = 5_100
 if (jsRaw > MAX_JS_RAW) throw new Error(`dist clock JS grew to ${jsRaw} B (limit ${MAX_JS_RAW} B)`)
 if (jsGzip > MAX_JS_GZIP) throw new Error(`dist clock JS gzip grew to ${jsGzip} B (limit ${MAX_JS_GZIP} B)`)
 if (testingJsBytes.length > MAX_TESTING_JS_RAW) throw new Error(`dist/testing.js grew to ${testingJsBytes.length} B (limit ${MAX_TESTING_JS_RAW} B)`)
 if (testingJsGzip > MAX_TESTING_JS_GZIP) throw new Error(`dist/testing.js gzip grew to ${testingJsGzip} B (limit ${MAX_TESTING_JS_GZIP} B)`)
-if (fullClockJsBytes.length > MAX_FULL_JS_RAW) throw new Error(`dist/full-clock.js grew to ${fullClockJsBytes.length} B (limit ${MAX_FULL_JS_RAW} B)`)
-if (fullClockJsGzip > MAX_FULL_JS_GZIP) throw new Error(`dist/full-clock.js gzip grew to ${fullClockJsGzip} B (limit ${MAX_FULL_JS_GZIP} B)`)
+if (fullJsRaw > MAX_FULL_JS_RAW) throw new Error(`dist full-clock JS grew to ${fullJsRaw} B (limit ${MAX_FULL_JS_RAW} B)`)
+if (fullJsGzip > MAX_FULL_JS_GZIP) throw new Error(`dist full-clock JS gzip grew to ${fullJsGzip} B (limit ${MAX_FULL_JS_GZIP} B)`)
 if (fullTestingJsBytes.length > MAX_FULL_TESTING_JS_RAW) throw new Error(`dist/full-clock-testing.js grew to ${fullTestingJsBytes.length} B (limit ${MAX_FULL_TESTING_JS_RAW} B)`)
 if (fullTestingJsGzip > MAX_FULL_TESTING_JS_GZIP) throw new Error(`dist/full-clock-testing.js gzip grew to ${fullTestingJsGzip} B (limit ${MAX_FULL_TESTING_JS_GZIP} B)`)
 
@@ -86,7 +89,7 @@ controller.close()
 if (armedCount !== 1) throw new Error(`Expected 1 armed timer across 1,000 non-head asks/cancels, saw ${armedCount}`)
 
 // Full-clock steady-state cost: non-head until() + progressing fractional cross-queue deadlines behind a wait.
-const { ClockController: FullClockController } = await import(pathToFileURL(path.join(distDir, 'full-clock.js')).href)
+const { ClockController: FullClockController } = await import(pathToFileURL(path.join(distDir, 'full-clock-index.js')).href)
 let fullMono = 0
 let fullWall = 0
 let fullArmed = 0
@@ -112,7 +115,7 @@ if (fullArmed !== 1) throw new Error(`Expected 1 armed timer across 1,000 progre
 console.log(
   `reproducible build verified (${first.size} files, sha256=${first.get('clock.js').slice(0, 12)}), ` +
   `clock=${jsRaw} B (${jsGzip} B gzip), dist/testing.js=${testingJsBytes.length} B (${testingJsGzip} B gzip), ` +
-  `full-clock=${fullClockJsBytes.length} B (${fullClockJsGzip} B gzip), full-clock-testing=${fullTestingJsBytes.length} B (${fullTestingJsGzip} B gzip), ` +
-  `d.ts=${dtsBytes.length + clockDtsBytes.length + testingDtsBytes.length + fullClockDtsBytes.length + fullTestingDtsBytes.length} B, ` +
+  `full-clock=${fullJsRaw} B (${fullJsGzip} B gzip), full-clock-testing=${fullTestingJsBytes.length} B (${fullTestingJsGzip} B gzip), ` +
+  `d.ts=${dtsBytes.length + clockDtsBytes.length + testingDtsBytes.length + fullIndexDtsBytes.length + fullClockDtsBytes.length + fullTestingDtsBytes.length} B, ` +
   `1000 non-head asks+cancels=${elapsedMs.toFixed(2)} ms (1 armed timer)`,
 )

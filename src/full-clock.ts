@@ -40,8 +40,8 @@ export interface ClockSleepOptions {
 
 /**
  * Thrown by `after` and `until`, or rejected from `sleep`, once the clock is closed.
- * Match by `error instanceof Error && error.name === 'ClockClosedError'` rather than `instanceof` across realms or
- * duplicate package copies.
+ * Match structurally by name (`typeof error === 'object' && error !== null && 'name' in error && error.name === 'ClockClosedError'`)
+ * rather than `instanceof`, so checks work across realms and duplicate package copies.
  */
 export class ClockClosedError extends Error {
   constructor() {
@@ -233,7 +233,7 @@ const makeTurns = (): { readonly turn: ClockSources['turn']; close(): void } => 
   }
 }
 
-/** Package-internal hooks used by `@apackdev/clock/testing`; never re-exported from `@apackdev/clock`. */
+/** Package-internal hooks used by `@apackdev/clock/full-clock/testing`; never re-exported from `@apackdev/clock/full-clock`. */
 export interface ClockInternal {
   /**
    * Exact active monotonic moment the next thing is due on the count, where one waits: a deadline whose time has
@@ -340,11 +340,11 @@ export class ClockController {
 
     /** The reading of `from.monotonic()` the count stands at: where it stopped, while suspended. */
     const rawNow = (): number => suspended ?? from.monotonic()
-    const monotonicAt = (raw: number): number => activeBase + (raw - resumeAnchor)
+    const monotonicAt = (raw: number): number => Math.min(activeBase + (raw - resumeAnchor), raw)
     const monotonic: Clock['monotonic'] = () => monotonicAt(rawNow())
 
     const finishSuspend = (since: number, at: number): void => {
-      activeBase += since - resumeAnchor
+      activeBase = monotonicAt(since)
       resumeAnchor = at
       suspended = undefined
     }

@@ -32,7 +32,7 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           has_full_tests=false
-          if compgen -G "tests/full-clock/*.spec.ts" > /dev/null; then
+          if [ -d tests/full-clock ] && [ -n "$(find tests/full-clock -name '*.spec.ts' -print -quit)" ]; then
             has_full_tests=true
           fi
           if [ "$EVENT_NAME" != "pull_request" ]; then
@@ -47,7 +47,7 @@ jobs:
             while IFS= read -r file; do
               [ -z "$file" ] && continue
               case "$file" in
-                src/full-clock.ts|src/full-clock-testing.ts|tests/full-clock/*)
+                src/full-clock.ts|src/full-clock-index.ts|src/full-clock-testing.ts|tests/full-clock/*)
                   run_full=true
                   ;;
                 src/clock.ts|src/testing.ts|src/index.ts|tests/*.spec.ts)

@@ -1,7 +1,8 @@
 # Wall-clock deadlines (`until`) and wake notification (`poke`)
 
-Status: deferred, 2026-11-24. Not built. Waits on kept states in `@apackdev/state`, which will introduce the first
-real calendar-deadline caller (`until(data.due)`).
+Status: originally deferred on 2026-11-24 for the default `@apackdev/clock` root entry, which remains duration-only;
+wall-clock deadlines (`until`) are now implemented as an opt-in subpath at `@apackdev/clock/full-clock` (with virtual
+driver `@apackdev/clock/full-clock/testing`).
 
 ## Why it waits
 

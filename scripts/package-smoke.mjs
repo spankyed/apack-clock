@@ -26,7 +26,11 @@ import * as clock from '@apackdev/clock'
 import * as testing from '@apackdev/clock/testing'
 import * as fullClock from '@apackdev/clock/full-clock'
 import * as fullTesting from '@apackdev/clock/full-clock/testing'
-for (const name of ['ClockController', 'ClockClosedError']) if (typeof clock[name] !== 'function') throw new Error('@apackdev/clock has no ' + name)
+const expectedPublic = JSON.stringify(['ClockClosedError', 'ClockController', 'MAX_TIMER_MS'])
+if (JSON.stringify(Object.keys(clock).sort()) !== expectedPublic) {
+  throw new Error('@apackdev/clock leaked unexpected exports: ' + Object.keys(clock).sort().join(', '))
+}
+for (const name of ['ClockClosedError', 'ClockController']) if (typeof clock[name] !== 'function') throw new Error('@apackdev/clock has no ' + name)
 if (clock.MAX_TIMER_MS !== 0x7fffffff) throw new Error('@apackdev/clock has no MAX_TIMER_MS')
 if (typeof testing.TestClock !== 'function') throw new Error('@apackdev/clock/testing has no TestClock')
 const tc = new testing.TestClock()
@@ -36,7 +40,10 @@ await tc.advance(10)
 await done
 tc.close()
 if (!woke) throw new Error('@apackdev/clock/testing TestClock failed to wake sleep')
-for (const name of ['ClockController', 'ClockClosedError']) if (typeof fullClock[name] !== 'function') throw new Error('@apackdev/clock/full-clock has no ' + name)
+if (JSON.stringify(Object.keys(fullClock).sort()) !== expectedPublic) {
+  throw new Error('@apackdev/clock/full-clock leaked unexpected exports: ' + Object.keys(fullClock).sort().join(', '))
+}
+for (const name of ['ClockClosedError', 'ClockController']) if (typeof fullClock[name] !== 'function') throw new Error('@apackdev/clock/full-clock has no ' + name)
 if (fullClock.MAX_TIMER_MS !== 0x7fffffff) throw new Error('@apackdev/clock/full-clock has no MAX_TIMER_MS')
 if (typeof fullTesting.TestClock !== 'function') throw new Error('@apackdev/clock/full-clock/testing has no TestClock')
 const ftc = new fullTesting.TestClock({ wall: 1_000 })
