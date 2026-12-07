@@ -102,14 +102,13 @@ export class TestClock {
   /** Closes the underlying clock and releases the driver's microtask barrier channel. */
   readonly close: () => void
   /**
-   * Advances virtual time by exact `ms` (finite non-negative), jumping event-by-event across due callbacks (including
-   * fractional and multi-decade waits, and deadlines the wall time reaches on the way) and flushing microtasks after
-   * every callback. Both monotonic (`elapsed()`) and wall readings are exact floor-to-float64 projections of one exact
-   * `2^-1074` ms timeline, completely independent of scheduled work: every wait whose active monotonic `due` is reached
-   * and every deadline whose target is reached by the virtual wall time runs at its exact first eligible instant, while
-   * a target beyond the resulting reading remains pending.
-   * Throws `RangeError` if `ms` is invalid, exact `nowT + ms` overflows `Number.MAX_VALUE` (`>= 2^1024`), or `maxSteps`
-   * is exceeded. If a callback throws, advancement stops at that callback's timestamp and the error rejects this promise.
+   * Advances virtual time by at least exact `ms` (finite non-negative) and, while active, to the first instant where
+   * active monotonic time reaches `monotonic() + ms` (the same numeric target `after(ms)` uses), jumping event-by-event
+   * across due callbacks and flushing microtasks after each. The endpoint is frozen before dispatch and is completely
+   * independent of queued callbacks; a fresh `after(ms)` or `sleep(ms)` becomes due while the clock remains active,
+   * though numeric resolution may require additional progress past exact `ms`.
+   * Throws `RangeError` if `ms` is invalid, the endpoint reaches `>= 2^1024`, or `maxSteps` is exceeded.
+   * If a callback throws, advancement stops at that callback's timestamp and the error rejects this promise.
    */
   readonly advance: (ms: number) => Promise<void>
   /**
@@ -304,8 +303,10 @@ export class TestClock {
       if (!Number.isFinite(ms) || ms < 0) {
         throw new RangeError(`TestClock.advance expects a finite non-negative duration, and was given ${String(ms)}`)
       }
-      // Advance along the exact `2^-1074` ms timeline and reject before mutating state if the endpoint reaches `>= 2^1024`.
-      const targetT = nowT + floatToExact(ms)
+      // Advance by at least exact `ms` and, while active, to the first instant where active monotonic time reaches
+      // `active + ms` (independent of queued callbacks); reject before mutating state if the endpoint reaches `>= 2^1024`.
+      const exactT = nowT + floatToExact(ms)
+      const targetT = internal.suspended() ? exactT : maxT(exactT, waitT(activeAtRaw(monoAtT(nowT)) + ms)!)
       if (!Number.isFinite(monoAtT(targetT))) {
         throw new RangeError(`TestClock.advance(${String(ms)}) would overflow virtual monotonic time`)
       }

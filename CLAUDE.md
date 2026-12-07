@@ -104,9 +104,11 @@ public contract; this file holds internal design details, vocabulary, and contri
   closed-form (`O(1)` in queue size `n`, bounded `<= 2,099`-bit arithmetic) over finite targets (`<= Number.MAX_VALUE`,
   never selecting an overflowing wall instant); `waitT` searches ordered finite float64 raw monotonic readings
   (`firstFloatIn`, `<= 65` evaluations: 2 endpoint checks + up to 63 bisections) and maps `raw` into `nowT` via
-  `floor_f64(t) >= raw` iff `t >= floatToExact(raw)`. `advance(ms)` advances `nowT` by exact `floatToExact(ms)` for
-  `targetT < 2^1024` (never advancing `nowT` beyond `nowT + floatToExact(ms)`). `maxSteps` bounds counted dispatches
-  rather than infinite synchronous callbacks or microtask loops.
+  `floor_f64(t) >= raw` iff `t >= floatToExact(raw)`. While active, `advance(ms)` targets
+  `max(nowT + floatToExact(ms), waitT(active + ms))` (frozen before dispatch, independent of queued callbacks, so a
+  fresh `after(ms)`/`sleep(ms)` completes under active execution, including across suspension anchors); while suspended,
+  `advance(ms)` targets `nowT + floatToExact(ms)`. Endpoints `>= 2^1024` reject before mutating state. `maxSteps` bounds
+  counted dispatches rather than infinite synchronous callbacks or microtask loops.
 
 ## Glossary (one voice)
 

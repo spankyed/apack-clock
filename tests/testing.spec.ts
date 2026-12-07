@@ -806,14 +806,11 @@ describe('TestClock (@apackdev/clock/testing)', () => {
     testClock.clock.after(0.2, () => { log.push(`w@${testClock.clock.now()}/${testClock.elapsed()}`) })
     testClock.clock.until(target, () => { log.push(`d@${testClock.clock.now()}/${testClock.elapsed()}`) })
     await testClock.advance(0.2)
-    // Both `due = 0.1 + 0.2` (0.30000000000000004 > floor(exact(0.1) + exact(0.2)) = 0.3) and `target = 1_000.6`
-    // (> 1_000.5999999999999) lie beyond exact `0.1 + 0.2`, so neither snaps early; each runs on `next()` at its exact instant.
-    expect(log).toEqual([])
-    expect(testClock.elapsed()).toBe(0.3)
+    // Active `advance(0.2)` reaches the duration target `0.1 + 0.2`, so `w` ran while `d` at `1_000.6` stays pending.
+    expect(log).toEqual([`w@1000.5999999999999/${0.1 + 0.2}`])
+    expect(testClock.elapsed()).toBe(0.1 + 0.2)
     expect(testClock.clock.now()).toBeLessThan(target)
-    expect(testClock.waiting()).toBe(2)
-    expect(await testClock.next()).toBe(true)
-    expect(log[0]).toBe(`w@1000.5999999999999/${0.1 + 0.2}`)
+    expect(testClock.waiting()).toBe(1)
     expect(await testClock.next()).toBe(true)
     expect(log[1]).toBe(`d@${target}/${target - wall}`)
     expect(testClock.waiting()).toBe(0)
@@ -847,33 +844,24 @@ describe('TestClock (@apackdev/clock/testing)', () => {
   })
 
   it('enforces wall-operation isolation, no-op non-reversal, next/advance agreement, and finite-state preservation', async () => {
-    // 1. Wall-operation isolation & exact associativity: a no-op `setWall(clock.now())` never alters monotonic
-    // progression, and `advance(0.1); advance(0.2); advance(0.3)` reaches exact `0.6` in any step order.
+    // 1. Wall-operation isolation: a no-op `setWall(clock.now())` never alters monotonic progression, and active
+    // `advance(0.1); advance(0.2); advance(0.3)` reaches `0.1 + 0.2 + 0.3` and completes `after(0.3)` at `0.1 + 0.2`.
     for (const resetWall of [false, true]) {
       const t = new TestClock()
       let ran = false
-      let ranAbove = false
-      t.clock.after(0.6, () => { ran = true })
-      t.clock.after(0.1 + 0.2 + 0.3, () => { ranAbove = true })
+      let ranStep = false
+      t.clock.after(0.1 + 0.2 + 0.3, () => { ran = true })
       await t.advance(0.1)
       if (resetWall) t.setWall(t.clock.now())
       await t.advance(0.2)
+      t.clock.after(0.3, () => { ranStep = true })
       await t.advance(0.3)
       expect(ran).toBe(true)
-      expect(ranAbove).toBe(false)
-      expect(t.elapsed()).toBe(0.6)
-      expect(t.waiting()).toBe(1)
-      expect(await t.next()).toBe(true)
-      expect(ranAbove).toBe(true)
+      expect(ranStep).toBe(true)
       expect(t.elapsed()).toBe(0.1 + 0.2 + 0.3)
+      expect(t.waiting()).toBe(0)
       t.close()
     }
-    const rev = new TestClock()
-    await rev.advance(0.3)
-    await rev.advance(0.2)
-    await rev.advance(0.1)
-    expect(rev.elapsed()).toBe(0.6)
-    rev.close()
 
     // 2. Coarse-origin consistency: `setWall(1000)` at `2**53` behaves identically outside and inside `advance()`.
     const runCoarse = async (inside: boolean) => {
@@ -956,16 +944,18 @@ describe('TestClock (@apackdev/clock/testing)', () => {
     expect(Number.isFinite(maxClock.elapsed())).toBe(true)
     expect(maxClock.elapsed()).toBe(Number.MAX_VALUE)
     await expect(maxClock.advance(1e292)).rejects.toThrow(/overflow virtual monotonic time/)
-    // Even a sub-half-ULP increment whose JS sum stays at MAX_VALUE rejects when exact `nowT` crosses `2^1024`.
-    // Exact-quantum boundaries (`q = Number.MIN_VALUE = 2^-1074`): `MAX`, `MAX + q`, and `MAX + 2**970 + q` (< 2^1024)
-    // all stay finite at `Number.MAX_VALUE`, while adding another `2**970` crosses `2^1024` and rejects cleanly.
+    // Exact-quantum boundaries (`q = Number.MIN_VALUE = 2^-1074`): `MAX`, `MAX + q`, and increments of `2**969`
+    // (`0.25 * ULP(MAX)`, where `MAX + 2**969 === MAX`) stay finite at `Number.MAX_VALUE` while exact `nowT < 2^1024`,
+    // and reject with `RangeError` as soon as exact `nowT` crosses `2^1024`.
     const exactOverflow = new TestClock()
     await exactOverflow.advance(Number.MAX_VALUE)
     await exactOverflow.advance(Number.MIN_VALUE)
     expect(exactOverflow.elapsed()).toBe(Number.MAX_VALUE)
-    await exactOverflow.advance(2 ** 970)
+    await exactOverflow.advance(2 ** 969)
+    await exactOverflow.advance(2 ** 969)
+    await exactOverflow.advance(2 ** 969)
     expect(exactOverflow.elapsed()).toBe(Number.MAX_VALUE)
-    await expect(exactOverflow.advance(2 ** 970)).rejects.toThrow(/overflow virtual monotonic time/)
+    await expect(exactOverflow.advance(2 ** 969)).rejects.toThrow(/overflow virtual monotonic time/)
     expect(exactOverflow.elapsed()).toBe(Number.MAX_VALUE)
     exactOverflow.close()
     maxClock.close()
@@ -1014,9 +1004,10 @@ describe('TestClock (@apackdev/clock/testing)', () => {
     await beyondWait.advance(1e308)
     beyondWait.resume()
     await beyondWait.advance(10)
+    const afterAdvance = beyondWait.elapsed()
     expect(beyondWait.waiting()).toBe(1)
     await expect(beyondWait.next()).rejects.toThrow(RangeError)
-    expect(beyondWait.elapsed()).toBe(1e308)
+    expect(beyondWait.elapsed()).toBe(afterAdvance)
     beyondWait.close()
 
     // Exact dyadic timeline agrees identically across `advance()`, `drain()`, and repeated `next()`, including after
@@ -1125,28 +1116,51 @@ describe('TestClock (@apackdev/clock/testing)', () => {
       }
     }
 
-    // 5. Non-overshoot at coarse and decimal scales, plus exact intermediate-overflow downward wall arithmetic (W2) and
-    // finite `Number.MAX_VALUE` deadline reachability (W3).
-    const noOvershoot = new TestClock({ wall: 0 })
-    await noOvershoot.advance(2 ** 53)
-    noOvershoot.setWall(1_000)
-    let earlyDeadline = false
-    noOvershoot.clock.until(1_001.5, () => { earlyDeadline = true })
-    await noOvershoot.advance(1.1)
-    expect(earlyDeadline).toBe(false)
-    expect(noOvershoot.clock.now()).toBe(1_001.0999999999999)
-    expect(noOvershoot.elapsed()).toBe(2 ** 53)
-    noOvershoot.close()
+    // 5. Active-target advancement contract (suspension accounting, coarse-origin additional progress independent of
+    // queued work, suspended exact-delta progression), plus W2 and W3.
+    // Suspension accounting: `activeBase = 0.1, resumeAnchor = 1, raw = 1`; `after(0.2)` has `due = 0.1 + 0.2`
+    // (`0.30000000000000004`), which raw `1.2` misses (`0.1 + (1.2 - 1) = 0.29999999999999993`), yet active `advance(0.2)` reaches it.
+    const suspTarget = new TestClock()
+    await suspTarget.advance(0.1)
+    suspTarget.suspend()
+    await suspTarget.advance(0.9)
+    suspTarget.resume()
+    expect(suspTarget.elapsed()).toBe(1)
+    expect(suspTarget.clock.monotonic()).toBe(0.1)
+    let suspRan = false
+    let suspSlept = false
+    suspTarget.clock.after(0.2, () => { suspRan = true })
+    const suspSleep = suspTarget.clock.sleep(0.2).then(() => { suspSlept = true })
+    await suspTarget.advance(0.2)
+    await suspSleep
+    expect(suspRan).toBe(true)
+    expect(suspSlept).toBe(true)
+    expect(suspTarget.clock.monotonic()).toBeGreaterThanOrEqual(0.1 + 0.2)
+    expect(suspTarget.waiting()).toBe(0)
+    suspTarget.close()
 
-    const noDecOvershoot = new TestClock({ wall: 0 })
-    await noDecOvershoot.advance(1)
-    noDecOvershoot.setWall(0)
-    let decOvershot = false
-    noDecOvershoot.clock.until(0.10000000000000005, () => { decOvershot = true })
-    await noDecOvershoot.advance(0.1)
-    expect(decOvershot).toBe(false)
-    expect(noDecOvershoot.clock.now()).toBe(0.1)
-    noDecOvershoot.close()
+    // While suspended, `advance(ms)` advances `nowT` by exact `floatToExact(ms)` without active-target rounding up.
+    const suspExact = new TestClock()
+    await suspExact.advance(1)
+    suspExact.suspend()
+    await suspExact.advance(0.1)
+    expect(suspExact.elapsed()).toBe(1.0999999999999999)
+    suspExact.close()
+
+    // At coarse origin `2**53`, active `advance(1.1)` targets `2**53 + 1.1 = 2**53 + 2` independently of queued work,
+    // so `after(1.1)` completes and the endpoint is identical with or without scheduled callbacks.
+    for (const withWait of [false, true]) {
+      const coarseAdv = new TestClock({ wall: 0 })
+      await coarseAdv.advance(2 ** 53)
+      coarseAdv.setWall(1_000)
+      let ranCoarse = false
+      if (withWait) coarseAdv.clock.after(1.1, () => { ranCoarse = true })
+      await coarseAdv.advance(1.1)
+      expect(ranCoarse).toBe(withWait)
+      expect(coarseAdv.elapsed()).toBe(2 ** 53 + 2)
+      expect(coarseAdv.clock.now()).toBe(1_002)
+      coarseAdv.close()
+    }
 
     // W2: TwoSum intermediate-overflow witness (`-3 * 2**970 + Number.MAX_VALUE`) rounds downward accurately.
     const w2Base = -3 * 2 ** 970
@@ -1184,11 +1198,13 @@ describe('TestClock (@apackdev/clock/testing)', () => {
     expect(w3Min.waiting()).toBe(0)
     w3Min.close()
 
-    // Exact binary64 accumulation preserves the `25 / 2^51` residual of `2,000 × f64(0.1)` even when both histories
-    // display `200`, distinguishable by a subsequent `advance(3 * 2**-47)`.
+    // Exact binary64 accumulation (exercised via suspended exact-delta steps) preserves the `25 / 2^51` residual of
+    // `2,000 × f64(0.1)` even when both histories display `200`, distinguishable by a subsequent `advance(3 * 2**-47)`.
     const histSteps = new TestClock()
+    histSteps.suspend()
     for (let i = 0; i < 2_000; i++) await histSteps.advance(0.1)
     const histDirect = new TestClock()
+    histDirect.suspend()
     await histDirect.advance(200)
     expect(histSteps.elapsed()).toBe(200)
     expect(histDirect.elapsed()).toBe(200)
@@ -1278,30 +1294,11 @@ describe('TestClock (@apackdev/clock/testing)', () => {
     const baseline = await run(false)
     const withNoops = await run(true)
     expect(baseline.log).toEqual(['wait', 'wall'])
-    expect(baseline.midElapsed).toBe(200)
     expect(withNoops).toEqual(baseline)
   })
 
-  it('dispatches duration waits consistently with exact floor progression after setWall or a no-op deadline', async () => {
-    // Exact binary-sum wait (`1 + 0.25 === 1.25`) completes at the advance boundary after `setWall`.
-    const exactWait = new TestClock()
-    await exactWait.advance(1)
-    exactWait.setWall(1_000)
-    let exactRan = false
-    exactWait.clock.after(0.25, () => { exactRan = true })
-    let exactSlept = false
-    const exactSleep = exactWait.clock.sleep(0.25).then(() => { exactSlept = true })
-    await exactWait.advance(0.25)
-    await exactSleep
-    expect(exactRan).toBe(true)
-    expect(exactSlept).toBe(true)
-    expect(exactWait.elapsed()).toBe(1.25)
-    expect(exactWait.clock.now()).toBe(1_000.25)
-    expect(exactWait.waiting()).toBe(0)
-    exactWait.close()
-
-    // When `fl_RN(1 + 0.1) = 1.1` exceeds exact `1 + f64(0.1)`, `advance(0.1)` honestly stops at `1.0999999999999999`
-    // (leaving `after(0.1)` and `sleep(0.1)` pending with zero contradiction) and `drain()` completes both at `1.1`.
+  it('dispatches duration waits reached at the advance boundary after setWall or a no-op deadline', async () => {
+    // Active `advance(0.1)` from `1` reaches `1 + 0.1 = 1.1`, completing both `after(0.1)` and `sleep(0.1)` after `setWall`.
     const afterSetWall = new TestClock()
     await afterSetWall.advance(1)
     afterSetWall.setWall(1_000)
@@ -1310,35 +1307,30 @@ describe('TestClock (@apackdev/clock/testing)', () => {
     let slept = false
     const sleeping = afterSetWall.clock.sleep(0.1).then(() => { slept = true })
     await afterSetWall.advance(0.1)
-    expect(ran).toBe(false)
-    expect(slept).toBe(false)
-    expect(afterSetWall.elapsed()).toBe(1.0999999999999999)
-    expect(afterSetWall.clock.monotonic()).toBe(1.0999999999999999)
-    expect(afterSetWall.waiting()).toBe(2)
-    await afterSetWall.drain()
     await sleeping
     expect(ran).toBe(true)
     expect(slept).toBe(true)
     expect(afterSetWall.elapsed()).toBe(1.1)
+    expect(afterSetWall.clock.monotonic()).toBe(1.1)
     expect(afterSetWall.waiting()).toBe(0)
     afterSetWall.close()
 
     // Adding a no-op deadline mid-way never alters whether an existing wait completes or what `elapsed()` reads.
     const runWith = async (insertDeadline: boolean) => {
       const t = new TestClock({ wall: 1_700_000_000_000 })
-      await t.advance(0.125)
+      await t.advance(0.1)
       let done = false
-      t.clock.after(0.25, () => { done = true })
+      t.clock.after(0.2, () => { done = true })
       if (insertDeadline) t.clock.until(t.clock.now() + 0.1, () => {})
-      await t.advance(0.125)
-      await t.advance(0.125)
+      await t.advance(0.1)
+      await t.advance(0.1)
       const result = { done, elapsed: t.elapsed(), waiting: t.waiting() }
       t.close()
       return result
     }
     const without = await runWith(false)
     const withDeadline = await runWith(true)
-    expect(without).toEqual({ done: true, elapsed: 0.375, waiting: 0 })
+    expect(without).toEqual({ done: true, elapsed: 0.1 + 0.1 + 0.1, waiting: 0 })
     expect(withDeadline).toEqual(without)
 
     // Mid-advance waits fire at their exact elapsed timestamps after non-zero `activeBase` (suspend/resume) and
