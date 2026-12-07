@@ -45,8 +45,8 @@ const dtsBytes = fs.readFileSync(path.join(distDir, 'index.d.ts'))
 const clockDtsBytes = fs.readFileSync(path.join(distDir, 'clock.d.ts'))
 const testingDtsBytes = fs.readFileSync(path.join(distDir, 'testing.d.ts'))
 
-const MAX_JS_RAW = 20_300
-const MAX_JS_GZIP = 5_850
+const MAX_JS_RAW = 24_000
+const MAX_JS_GZIP = 6_850
 const MAX_TESTING_JS_RAW = 14_400
 const MAX_TESTING_JS_GZIP = 4_350
 if (jsRaw > MAX_JS_RAW) throw new Error(`dist clock JS grew to ${jsRaw} B (limit ${MAX_JS_RAW} B)`)

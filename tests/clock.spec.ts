@@ -533,7 +533,8 @@ describe('what runs at a time of day', () => {
     expect(at.turns).toBe(1)
     expect(controller.waiting()).toBe(2)
     at.settle()
-    expect(ran).toEqual(['past', 'now'])
+    // Each is due from where it was asked, whichever time is the earlier.
+    expect(ran).toEqual(['now', 'past'])
     expect(controller.waiting()).toBe(0)
   })
 
@@ -642,11 +643,11 @@ describe('a wait and a deadline together', () => {
     expect(ran).toEqual(['w', 'd', 'd2', 'w2'])
   })
 
-  it('runs the one that has been due longer first, of a wait and a deadline both due', () => {
+  it('runs the one that became due first, of a wait and a deadline both due', () => {
     const first = made()
     first.clock.after(10, first.note('w'))
     first.clock.until(1_000_004, first.note('d'))
-    // Woken at twenty: the wait has been due for ten, and the deadline for sixteen.
+    // Woken at twenty: the wait became due at ten, and the deadline at four, sixteen before the time of day now read.
     first.at.wall = 1_000_020
     first.at.wake(16)
     first.at.settle()
@@ -655,14 +656,14 @@ describe('a wait and a deadline together', () => {
     const second = made()
     second.clock.until(1_000_004, second.note('d'))
     second.clock.after(10, second.note('w'))
-    // Woken at twenty: the wait has been due for ten, and the deadline for one.
+    // Woken at twenty: the wait became due at ten, and the deadline at nineteen, one before the time of day now read.
     second.at.wall = 1_000_005
     second.at.wake(16)
     second.at.settle()
     expect(second.ran).toEqual(['w', 'd'])
   })
 
-  it('runs the one asked first, of a wait and a deadline due as long', () => {
+  it('runs the one asked first, of a wait and a deadline that became due at the same moment', () => {
     const first = made()
     first.clock.after(10, first.note('w'))
     first.clock.until(1_000_010, first.note('d'))
@@ -680,6 +681,96 @@ describe('a wait and a deadline together', () => {
     expect(second.ran).toEqual(['d'])
     second.at.settle()
     expect(second.ran).toEqual(['d', 'w'])
+  })
+
+  it('runs a deadline asked for a time already come behind everything already due, as a wait for no time is', () => {
+    const { at, ran, clock, note } = made()
+    clock.after(0, note('w1'))
+    clock.until(999_000, note('past'))
+    clock.until(1_000_000, note('now'))
+    clock.after(0, note('w2'))
+    at.settle()
+    expect(ran).toEqual(['w1', 'past', 'now', 'w2'])
+  })
+
+  it('runs a deadline for the time it is before a wait asked after it, though the count has gone on and the time of day has not', () => {
+    // The time of day reads in whole milliseconds on the real sources, and the count finer.
+    const { at, ran, clock, note } = made()
+    clock.until(clock.now(), note('d'))
+    at.mono = 0.25
+    clock.after(0, note('w'))
+    at.settle()
+    expect(ran).toEqual(['d', 'w'])
+
+    // Asked for as something runs, it is due from where it was asked, and not from when what asked for it is done.
+    const inside = made()
+    inside.clock.after(0, () => {
+      inside.clock.until(inside.clock.now(), inside.note('d'))
+      inside.at.mono = 1
+      inside.clock.after(0, inside.note('w'))
+      inside.at.mono = 2
+    })
+    inside.at.settle()
+    expect(inside.ran).toEqual(['d', 'w'])
+  })
+
+  it('does not let a deadline that keeps asking for a time long past hold back what is already due', () => {
+    const { at, ran, clock, note } = made()
+    let asked = 0
+    const again = (): void => {
+      ran.push(`past${asked}`)
+      if (++asked < 3) clock.until(0, again)
+    }
+    clock.until(0, again)
+    clock.after(0, note('w'))
+    clock.until(1_000_000, note('d'))
+    at.settle()
+    expect(ran).toEqual(['past0', 'w', 'd', 'past1', 'past2'])
+  })
+
+  it('takes a deadline the time of day was set past to have become due no earlier than it last looked', () => {
+    const { at, ran, clock, note } = made()
+    clock.until(1_000_000 + 3_600_000, note('d'))
+    at.mono = 5
+    clock.after(0, note('w'))
+    at.mono = 6
+    // The clock looks, at six: the deadline is not due.
+    clock.now()
+    // Set forward two hours. The deadline's time is an hour gone, and the count has not gone on an hour: all that is
+    // known is that the deadline became due since six, which is after the wait did.
+    at.mono = 8
+    at.wall += 7_200_000
+    at.settle()
+    expect(ran).toEqual(['w', 'd'])
+  })
+
+  it('runs deadlines in the order of their times, whichever was asked first, and the first of them against the first wait', () => {
+    const { at, ran, clock, note } = made()
+    clock.until(1_000_000 + 3 * 3_600_000, note('c'))
+    clock.after(0, note('w'))
+    clock.until(1_000_000 + 2 * 3_600_000, note('b'))
+    clock.until(1_000_000 + 3_600_000, note('a'))
+    // Set past all three with the clock not having looked since: each became due as early as it can have.
+    at.wall += 4 * 3_600_000
+    at.settle()
+    // The wait and the first deadline became due at the same moment, and the wait was asked first of those two.
+    expect(ran).toEqual(['w', 'a', 'b', 'c'])
+  })
+
+  it('sets no timer for what is asked behind the first of its kind, though it is due sooner than the timer was set for', () => {
+    const { at, clock, note } = made()
+    clock.after(100, note('a'))
+    at.mono = 60
+    // Forty are left of the hundred the timer was set for, and this is due in fifty: behind `a`, which the timer is for.
+    clock.after(50, note('b'))
+    expect(at.set).toEqual([100])
+
+    const second = made()
+    second.clock.until(1_000_100, second.note('a'))
+    second.at.mono = 60
+    second.at.wall = 1_000_060
+    second.clock.until(1_000_110, second.note('b'))
+    expect(second.at.set).toEqual([100])
   })
 
   it('leaves the timer as it is for a new first of either kind that is due no sooner than the timer wakes', () => {
@@ -917,7 +1008,7 @@ describe('setting the time of day', () => {
     expect(miss.at.set).toEqual([100, 10])
   })
 
-  it('reads monotonic() and wall() at most once per scheduling, wake, or covered-now operation', () => {
+  it('reads monotonic() and wall() at most once in one operation, and neither where it has no use for it', () => {
     const at = world()
     let monoReads = 0
     let wallReads = 0
@@ -932,11 +1023,16 @@ describe('setting the time of day', () => {
     clock.after(100, () => {})
     expect([monoReads, wallReads]).toEqual([1, 0])
 
-    // Head-changing until() at or behind armed.ms reads wall() once and does not read monotonic().
+    // Asked the time with no deadline waiting, it reads wall() once and has no use for monotonic().
+    monoReads = 0; wallReads = 0
+    clock.now()
+    expect([monoReads, wallReads]).toEqual([0, 1])
+
+    // Each until() looks once: the moment it looked at, and the time of day it read then.
     monoReads = 0; wallReads = 0
     clock.until(1_000_500, () => {})
     clock.until(1_000_100, () => {})
-    expect([monoReads, wallReads]).toEqual([0, 2])
+    expect([monoReads, wallReads]).toEqual([2, 2])
 
     // Head-changing after() at a non-zero monotonic reading also reads monotonic() once when checking covered().
     const coveredMono = world()
@@ -971,10 +1067,11 @@ describe('setting the time of day', () => {
     setBack.clock.until(1_000_050, () => {})
     expect(setBack.at.set).toEqual([100])
 
-    // now() with deadline further off than armed.ms reads wall() once and skips monotonic().
+    // Asked the time while a deadline waits, it looks once, and sets no timer.
     monoReads = 0; wallReads = 0
     clock.now()
-    expect([monoReads, wallReads]).toEqual([0, 1])
+    expect([monoReads, wallReads]).toEqual([1, 1])
+    expect(at.set).toEqual([100])
 
     // Head-changing until() that arms reads wall() once (and monotonic() once for armedAt).
     monoReads = 0; wallReads = 0
@@ -1019,7 +1116,7 @@ describe('setting the time of day', () => {
     expect(ran).toEqual(['a'])
   })
 
-  it('runs at once a deadline at or before what it last said, however far the time of day was set back', () => {
+  it('takes a deadline at or before what it last said to be due as it is asked, however far the time of day was set back', () => {
     const { at, ran, clock, note } = made()
     expect(clock.now()).toBe(1_000_000)
     at.wall = 400_000
@@ -1028,7 +1125,7 @@ describe('setting the time of day', () => {
     expect(at.timers).toEqual([])
     expect(at.turns).toBe(1)
     at.settle()
-    expect(ran).toEqual(['before', 'at'])
+    expect(ran).toEqual(['at', 'before'])
     // One past what it said waits for the time of day to get there.
     clock.until(1_000_001, note('after'))
     expect(at.turns).toBe(0)
@@ -1124,6 +1221,28 @@ describe('calling off a deadline', () => {
     at.settle()
     expect(ran).toEqual(['b'])
   })
+
+  it('does not run one called off after its time came, from the front of those that are due or from among them', () => {
+    for (const [called, left] of [['a', ['b', 'c']], ['b', ['a', 'c']], ['c', ['a', 'b']]] as const) {
+      const { at, ran, controller, clock, note } = made()
+      const off = {
+        a: clock.until(1_000_005, note('a')),
+        b: clock.until(1_000_006, note('b')),
+        c: clock.until(1_000_007, note('c')),
+      }
+      at.wall = 1_000_010
+      clock.now()
+      expect(at.turns).toBe(1)
+      expect(at.timers).toEqual([])
+      off[called]()
+      expect(controller.waiting()).toBe(2)
+      // Called off again, it takes nothing else with it.
+      off[called]()
+      expect(controller.waiting()).toBe(2)
+      at.settle()
+      expect(ran).toEqual(left)
+    }
+  })
 })
 
 describe('a deadline asked for as something runs', () => {
@@ -1192,7 +1311,34 @@ describe('a deadline and suspending the count', () => {
     expect(controller.waiting()).toBe(2)
     controller.resume()
     at.settle()
-    expect(ran).toEqual(['past', 'a'])
+    // The time of `a` had come as the clock was asked the time, before `past` was asked for.
+    expect(ran).toEqual(['a', 'past'])
+  })
+
+  it('takes a deadline whose time came while suspended to have become due as the count was suspended', () => {
+    const { at, ran, controller, clock, note } = made()
+    clock.until(1_000_000 + 3_600_000, note('d'))
+    at.mono = 5
+    clock.after(0, note('w'))
+    at.mono = 7
+    controller.suspend()
+    // Two hours asleep. The wait was due before, and the deadline, asked first, became due meanwhile.
+    at.mono += 7_200_000
+    at.wall += 7_200_000
+    controller.resume()
+    at.settle()
+    expect(ran).toEqual(['w', 'd'])
+
+    // One asked for a time already come while suspended is due before one whose time comes later in the span.
+    const second = made()
+    second.clock.until(1_000_010, second.note('d'))
+    second.controller.suspend()
+    second.clock.until(999_999, second.note('past'))
+    second.at.mono = 100
+    second.at.wall = 1_000_100
+    second.controller.resume()
+    second.at.settle()
+    expect(second.ran).toEqual(['past', 'd'])
   })
 
   it('sets its timer on resume by the time of day as it is then', () => {
@@ -1452,6 +1598,23 @@ describe('on the real time and timers', () => {
       expect(controller.waiting()).toBe(0)
     } finally {
       controller.close()
+    }
+  })
+
+  it('runs a deadline for the time it is before a wait for no time asked after it, every time', async () => {
+    for (let round = 0; round < 50; round++) {
+      const controller = new ClockController()
+      const { clock } = controller
+      try {
+        const ran: string[] = []
+        await new Promise<void>((resolve) => {
+          clock.until(clock.now(), () => { ran.push('d') })
+          clock.after(0, () => { ran.push('w'); resolve() })
+        })
+        expect(ran).toEqual(['d', 'w'])
+      } finally {
+        controller.close()
+      }
     }
   })
 

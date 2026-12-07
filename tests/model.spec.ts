@@ -25,6 +25,9 @@ type Thing = {
   readonly due: number
   /** For a deadline, what the clock had seen of the time of day once it was asked for. */
   known?: number
+  /** For a deadline whose time the clock has seen come: the moment on the count it became due, and its place among those. */
+  since?: number
+  place?: number
   state: 'waits' | 'ran' | 'off'
   off(): void
 }
@@ -44,8 +47,20 @@ const run = (seed: number, steps: number): { ran: number; deadlines: number; hop
   const sources: ClockSources = {
     ...at.sources,
     wall: () => {
+      const mono = clock.monotonic()
       read = at.sources.wall()
       if (Number.isFinite(read)) seen = seen === undefined ? read : Math.max(seen, read)
+      // The clock has looked. Every deadline whose time has come by what it has seen became due as long before this
+      // look as the time of day is past its time, and no earlier than the look before, when it was not yet due.
+      // They are due in the order of their times, behind those whose time had come already.
+      const come = waits()
+        .filter((thing) => thing.kind === 'deadline' && thing.known !== undefined && thing.since === undefined && thing.due <= seen!)
+        .sort((a, b) => a.due - b.due || a.id - b.id)
+      for (const thing of come) {
+        thing.since = Math.max(looked, mono - (seen! - thing.due))
+        thing.place = places++
+      }
+      looked = mono
       return read
     },
     timer: (ms, run) => {
@@ -54,6 +69,9 @@ const run = (seed: number, steps: number): { ran: number; deadlines: number; hop
     },
   }
   const things: Thing[] = []
+  /** The count as the clock last looked at the time of day, and how many deadlines it has seen the time of come. */
+  let looked = 0
+  let places = 0
   const controller = new ClockController(sources)
   const { clock } = controller
   const did: string[] = []
@@ -68,20 +86,20 @@ const run = (seed: number, steps: number): { ran: number; deadlines: number; hop
   let lastSaid = Number.NEGATIVE_INFINITY
   const holds = (held: boolean, what: string): void => { if (!held) throw new Error(`${what}\nseed ${seed}, after:\n  ${did.slice(-12).join('\n  ')}`) }
   const waits = (): Thing[] => things.filter((thing) => thing.state === 'waits')
-  /** How long until a thing is due, on its own clock: nothing or less once it is. */
-  const left = (thing: Thing): number => thing.due - (thing.kind === 'wait' ? clock.monotonic() : seen!)
-  /** The first of a kind: the earliest due, and of those the one asked for first. */
-  const firstOf = (kind: Thing['kind']): Thing | undefined => waits().reduce<Thing | undefined>((best, thing) => (thing.kind === kind && (!best || thing.due < best.due) ? thing : best), undefined)
+  /** The first of a kind: the earliest due, and of those the one asked for first. A deadline whose time has come is not one of its kind any more. */
+  const firstOf = (kind: Thing['kind']): Thing | undefined => waits().reduce<Thing | undefined>((best, thing) => (thing.kind === kind && thing.since === undefined && (!best || thing.due < best.due) ? thing : best), undefined)
   /**
-   * The one that is to run next: the first wait or the first deadline, whichever has been due longer or is due
-   * sooner, each by its own clock, and of two as long, the one asked for first.
+   * The one that is to run next, where anything is due. The first wait is due once the count reaches it. The deadlines
+   * whose time has come are due in the order it came. Of the first of each, the one that became due first runs, and
+   * of two that became due at the same moment, the one asked for first.
    */
-  const first = (): Thing | undefined => {
+  const next = (): Thing | undefined => {
     const wait = firstOf('wait')
-    const deadline = firstOf('deadline')
-    if (!wait || !deadline) return wait ?? deadline
-    const ahead = left(deadline) - left(wait)
-    return ahead < 0 || (ahead === 0 && deadline.id < wait.id) ? deadline : wait
+    const deadline = waits().filter((thing) => thing.since !== undefined).sort((a, b) => a.place! - b.place!)[0]
+    const waitDue = wait !== undefined && wait.due <= clock.monotonic()
+    if (!deadline) return waitDue ? wait : undefined
+    if (!waitDue) return deadline
+    return deadline.since! < wait.due || (deadline.since === wait.due && deadline.id < wait.id) ? deadline : wait
   }
 
   /** What a thing does as it runs, having checked that it may: re-entrant asks, cancels, suspends, and throws. */
@@ -90,7 +108,7 @@ const run = (seed: number, steps: number): { ran: number; deadlines: number; hop
     holds(stopped === undefined, `${thing.id} ran while suspended`)
     if (thing.kind === 'wait') holds(clock.monotonic() >= thing.due, `${thing.id} ran at ${clock.monotonic()}, before it was due at ${thing.due}`)
     else holds(seen! >= thing.due, `${thing.id} ran with the time of day seen to be ${seen}, before its time of ${thing.due}`)
-    holds(first() === thing, `${thing.id} ran ahead of ${first()?.id}, which was due first`)
+    holds(next() === thing, `${thing.id} ran ahead of ${next()?.id}, which became due first`)
     holds(++inTurn === 1, `${thing.id} ran in a turn something else had run in`)
     thing.state = 'ran'
     const action = random.int(12)
@@ -129,6 +147,11 @@ const run = (seed: number, steps: number): { ran: number; deadlines: number; hop
     things.push(thing)
     thing.off = clock.until(thing.due, ran(thing))
     thing.known = Number.isFinite(read) ? read : seen!
+    // One for a time that had come already is due from where it was asked, behind those whose time had come before.
+    if (thing.due <= seen!) {
+      thing.since = clock.monotonic()
+      thing.place = places++
+    }
   }
   /** A turn of the spec's own: what it does is not what a clock ran. */
   const turn = (what: string, go: () => void): void => {
@@ -149,7 +172,7 @@ const run = (seed: number, steps: number): { ran: number; deadlines: number; hop
     // Tolerance is for this oracle's `raw - suspendedTotal` rounding, not slack in the clock.
     holds(Math.abs(mono - expectedMono) <= 1e-6, `monotonic() is ${mono}, expected ${expectedMono}`)
     lastMono = mono
-    const next = first()
+    const due = next()
     if (stopped !== undefined) {
       holds(at.timers.length === 0, 'a timer is armed while suspended')
     } else if (at.turns === 0) {
@@ -157,8 +180,8 @@ const run = (seed: number, steps: number): { ran: number; deadlines: number; hop
       // not, or as far as one goes. A deadline's share of it is counted from what the time of day read as the timer
       // was set, where it read as a time, and from what the clock had seen where it did not; and for a deadline
       // asked for since, with the timer left as it was, from what the clock had seen as it was asked.
-      holds(!next || left(next) > 0, `${next?.id} was due at ${next?.due} and is left waiting at ${mono}, the time of day seen to be ${seen}`)
-      holds(at.timers.length === (next ? 1 : 0), `${at.timers.length} timers are set with ${live.length} things waiting`)
+      holds(!due, `${due?.id} was due at ${due?.due} and is left waiting at ${mono}, the time of day seen to be ${seen}`)
+      holds(at.timers.length === (live.length ? 1 : 0), `${at.timers.length} timers are set with ${live.length} things waiting`)
       const timer = at.timers[0]
       if (timer) {
         // The first of each kind is all the timer is for: what is behind it is due no sooner. Where monotonic time

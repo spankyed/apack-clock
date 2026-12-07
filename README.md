@@ -147,7 +147,7 @@ relies on these four contracts:
   the two was asked for.)
 - **An `until` is held to the time of day.** Set forward past its time, it is due; set back, it waits until the time
   of day is there again, with one timer for as long as that is. It is due by what `now()` says, so a time at or before
-  what `now()` last said runs at once, however far back the time of day was set since.
+  what `now()` last said is due as it is asked for, however far back the time of day was set since.
 - **A suspended span does not hold an `until` back.** Nothing runs while suspended, and an `until` whose time passed
   meanwhile is due on `resume()`; what `after` waits for counts none of the span.
 - **`monotonic()` never goes back and excludes suspended spans.** Measuring `clock.monotonic() - start` matches `after()` and `sleep()` across `suspend()`/`resume()` and `close()`.
@@ -158,11 +158,19 @@ relies on these four contracts:
 - **Any finite wait works, and any finite time.** Waits longer than `MAX_TIMER_MS` (2 147 483 647 ms, about 24.8 days)
   wake in steps and run when due. Negative finite waits are treated as `0`, and a time already reached is due at once.
 - **Each callback gets a turn of its own**, and nothing runs inline: `after(0, run)` and an `until` for a time already
-  reached run on a later turn. Of two due at the same moment, the one asked first runs first. Of an `after` and an
-  `until` both due, the one that has been due longer runs first, each measured on its own clock, and of two due as
-  long, the one asked first. Each clock reads as finely as its source does: on the real sources the time of day reads
-  in whole milliseconds and `monotonic` finer, so until the time of day next reads later an `until(now())` has been
-  due no time at all, and an `after(0)` asked after it, due a moment already, runs first.
+  reached run on a later turn.
+- **Everything due runs in the order it became due**, `after` and `until` alike, and of two that became due at the
+  same moment, the one asked first runs first. An `after` became due when its wait was over. An `until` became due
+  when the time of day reached its time, or as it was asked for where the time of day already had.
+- **An `until` for a time already reached takes its place as `after(0)` would:** behind everything due before it was
+  asked for, ahead of everything asked after it. `until(now(), a)` then `after(0, b)` runs `a` first, and one that
+  keeps asking for a time long past holds back nothing that is due.
+- **When an `until` became due is worked out as the clock reads the time of day**, from how far past its time that
+  reads: woken late, an `until` and an `after` run in the order their moments came. Where the time of day was set
+  forward past it, or went on through a suspended span, that is further past than the clock has counted, and the
+  `until` became due no earlier than the clock last read the time of day, which it does on `suspend()`. Several set
+  past at once run in the order of their times. It is as fine as the time of day reads, which on the real sources is
+  whole milliseconds: an `until` and an `after` whose moments are closer than that may run either way round.
 - **Woken late, everything due runs**, in order, one turn each, and what is not yet due keeps waiting.
 - **What a callback throws is its own.** The error propagates to whatever woke the clock, and remaining waits still run.
 - **Zero runtime dependencies.** Runs in Node, Chromium, Firefox, WebKit, and dedicated Web Workers from one source.

@@ -187,16 +187,15 @@ export class TestClock {
      * Where no wait waits, or no deadline, its offset is not a number: every comparison with one is false, so it is
      * never the sooner of two and never within a limit.
      *
-     * A deadline is due at once where the clock has said its time already, whatever the wall time reads now.
-     * Otherwise it is reached when the wall time gets to it, and that is by `limit` wherever the wall time reads its
-     * time by then, or was asked to: a sum of the wall time and what has passed may round up to it a little before
-     * the offset worked out for it, and the sum an `advance` was asked to reach may round to a little past what the
-     * wall time reads at its end.
+     * A deadline the clock has seen the time of come is due on the count from then, as a wait is, whatever the wall
+     * time reads now. One it has not is reached when the wall time gets to it, and that is by `limit` wherever the
+     * wall time reads its time by then, or was asked to: a sum of the wall time and what has passed may round up to
+     * it a little before the offset worked out for it, and the sum an `advance` was asked to reach may round to a
+     * little past what the wall time reads at its end.
      */
     const nextWake = (): { readonly at: number; readonly deadline?: number | undefined } => {
       const waitAt = waitSince(internal.nextDue() ?? Number.NaN)
       const deadline = internal.nextDeadline() ?? Number.NaN
-      if (deadline <= internal.said()!) return { at: since, deadline }
       const reached = reachSince(deadline)
       const byLimit = wallAt(limit) >= deadline || asked >= deadline
       const deadlineAt = byLimit ? Math.min(limit, reached) : reached

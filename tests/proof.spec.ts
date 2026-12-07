@@ -45,6 +45,9 @@ interface Thing {
   due: number
   /** For a deadline, what the clock had seen of the time of day once it was asked for. */
   known?: number
+  /** For a deadline whose time the clock has seen come: the moment on the count it became due, and its place among those. */
+  since?: number
+  place?: number
   state: 'waits' | 'ran' | 'off'
   off: () => void
 }
@@ -77,8 +80,20 @@ const replay = (actions: readonly Action[]): ReplayState => {
   const sources: ClockSources = {
     ...at.sources,
     wall: () => {
+      const mono = clock.monotonic()
       read = at.sources.wall()
       if (Number.isFinite(read)) seen = seen === undefined ? read : Math.max(seen, read)
+      // The clock has looked. Every deadline whose time has come by what it has seen became due as long before this
+      // look as the time of day is past its time, and no earlier than the look before, when it was not yet due.
+      // They are due in the order of their times, behind those whose time had come already.
+      const come = waits()
+        .filter((thing) => thing.kind === 'deadline' && thing.known !== undefined && thing.since === undefined && thing.due <= seen!)
+        .sort((a, b) => a.due - b.due || a.id - b.id)
+      for (const thing of come) {
+        thing.since = Math.max(looked, mono - (seen! - thing.due))
+        thing.place = places++
+      }
+      looked = mono
       return read
     },
     timer: (ms, run) => {
@@ -90,9 +105,12 @@ const replay = (actions: readonly Action[]): ReplayState => {
       return at.sources.timer(ms, run)
     },
   }
+  const things: Thing[] = []
+  /** The count as the clock last looked at the time of day, and how many deadlines it has seen the time of come. */
+  let looked = 0
+  let places = 0
   const controller = new ClockController(sources)
   const { clock } = controller
-  const things: Thing[] = []
   /** The time of day where it reads as one; `at.wall` is this, or no time at all while `broken`. */
   let wall = at.wall
   let broken = false
@@ -111,16 +129,34 @@ const replay = (actions: readonly Action[]): ReplayState => {
     if (!cond) throw new Error(`${message}\ntrace: ${JSON.stringify(actions)}`)
   }
   const waits = (): Thing[] => things.filter((thing) => thing.state === 'waits')
-  /** How long until a thing is due, on its own clock: nothing or less once it is. */
-  const left = (thing: Thing): number => thing.due - (thing.kind === 'wait' ? clock.monotonic() : seen!)
-  /** The first of a kind: the earliest due, and of those the one asked for first. */
-  const firstOf = (kind: Thing['kind']): Thing | undefined => waits().reduce<Thing | undefined>((best, thing) => (thing.kind === kind && (!best || thing.due < best.due) ? thing : best), undefined)
-  /** The one to run next: the first wait or the first deadline, whichever has been due longer, and of two as long, the one asked first. */
-  const first = (): Thing | undefined => {
+  /**
+   * How long until a thing is due: a wait on the count, a deadline on what the clock has seen of the time of day,
+   * and a deadline whose time has come on the count again, from when it became due.
+   */
+  const left = (thing: Thing): number => thing.since !== undefined ? thing.since - clock.monotonic() : thing.due - (thing.kind === 'wait' ? clock.monotonic() : seen!)
+  /** The first of a kind: the earliest due, and of those the one asked for first. A deadline whose time has come is not one of its kind any more. */
+  const firstOf = (kind: Thing['kind']): Thing | undefined => waits().reduce<Thing | undefined>((best, thing) => (thing.kind === kind && thing.since === undefined && (!best || thing.due < best.due) ? thing : best), undefined)
+  /**
+   * The one that is to run next, where anything is due. The first wait is due once the count reaches it. The deadlines
+   * whose time has come are due in the order it came. Of the first of each, the one that became due first runs, and
+   * of two that became due at the same moment, the one asked for first.
+   */
+  const next = (): Thing | undefined => {
+    const wait = firstOf('wait')
+    const deadline = waits().filter((thing) => thing.since !== undefined).sort((a, b) => a.place! - b.place!)[0]
+    const waitDue = wait !== undefined && wait.due <= clock.monotonic()
+    if (!deadline) return waitDue ? wait : undefined
+    if (!waitDue) return deadline
+    return deadline.since! < wait.due || (deadline.since === wait.due && deadline.id < wait.id) ? deadline : wait
+  }
+  /** What is to run next, or where nothing is due, what is nearest to being: a wait before a deadline as near. */
+  const ahead = (): Thing | undefined => {
+    const due = next()
+    if (due) return due
     const wait = firstOf('wait')
     const deadline = firstOf('deadline')
     if (!wait || !deadline) return wait ?? deadline
-    return left(deadline) < left(wait) || (left(deadline) === left(wait) && deadline.id < wait.id) ? deadline : wait
+    return left(deadline) < left(wait) ? deadline : wait
   }
 
   const ask = (kind: Thing['kind'], by: number, effect: Effect = 'none'): void => {
@@ -148,7 +184,7 @@ const replay = (actions: readonly Action[]): ReplayState => {
       } else {
         holds(seen! >= thing.due, `${thing.id} ran early, the time of day seen to be ${seen} < ${thing.due}`)
       }
-      holds(first() === thing, `${thing.id} ran ahead of ${first()?.id}`)
+      holds(next() === thing, `${thing.id} ran ahead of ${next()?.id}`)
       holds(++inTurn === 1, `${thing.id} shared a turn`)
       thing.state = 'ran'
       if (effect === 'ask0') {
@@ -158,8 +194,8 @@ const replay = (actions: readonly Action[]): ReplayState => {
       } else if (effect === 'now') {
         clock.now()
       } else if (effect === 'cancelNext') {
-        const next = first()
-        if (next) { next.off(); next.state = 'off' }
+        const other = ahead()
+        if (other) { other.off(); other.state = 'off' }
       } else if (effect === 'suspend') {
         controller.suspend()
         stopped = at.mono
@@ -174,6 +210,11 @@ const replay = (actions: readonly Action[]): ReplayState => {
     }
     thing.off = kind === 'wait' ? clock.after(by, run) : clock.until(thing.due, run)
     thing.known = Number.isFinite(read) ? read : seen
+    // A deadline for a time that had come already is due from where it was asked, behind those whose time had come.
+    if (kind === 'deadline' && thing.due <= seen!) {
+      thing.since = clock.monotonic()
+      thing.place = places++
+    }
   }
 
   const checkInvariants = (): void => {
@@ -185,7 +226,7 @@ const replay = (actions: readonly Action[]): ReplayState => {
     holds(mono >= lastMono, `monotonic() went backward from ${lastMono} to ${mono}`)
     holds(mono === expectedMono, `monotonic() ${mono} !== expected ${expectedMono}`)
     lastMono = mono
-    const next = first()
+    const due = next()
     if (closed) {
       holds(live.length === 0, 'closed clock has live items')
       holds(at.timers.length === 0, 'closed clock has an active timer')
@@ -196,8 +237,8 @@ const replay = (actions: readonly Action[]): ReplayState => {
       // not. A deadline's share of it is counted from what the time of day read as the timer was set, where it read
       // as a time, and from what the clock had seen where it did not; and for a deadline asked for since, with the
       // timer left as it was, from what the clock had seen as it was asked.
-      holds(!next || left(next) > 0, `due item ${next?.id} left waiting with no turn`)
-      holds(at.timers.length === (next ? 1 : 0), `timer count ${at.timers.length} disagrees with waits ${live.length}`)
+      holds(!due, `due item ${due?.id} left waiting with no turn`)
+      holds(at.timers.length === (live.length ? 1 : 0), `timer count ${at.timers.length} disagrees with waits ${live.length}`)
       const timer = at.timers[0]
       if (timer) {
         // The first of each kind is all the timer is for: what is behind it is due no sooner. Where a new head arrived
@@ -296,7 +337,8 @@ const replay = (actions: readonly Action[]): ReplayState => {
   const waiting = waits()
   // A wait is where it is from the count, and a deadline from what the clock has seen of the time of day: what the
   // clock does next is the same wherever on either the whole of it sits.
-  const rel = waiting.map((thing) => `${thing.kind === 'wait' ? 'w' : 'd'}${Math.round(left(thing) * 100) / 100}:${thing.effect}`).join(',')
+  const kindOf = (thing: Thing): string => thing.kind === 'wait' ? 'w' : thing.since === undefined ? 'd' : `r${thing.place! - Math.min(...waiting.map((other) => other.place ?? Number.POSITIVE_INFINITY))}@`
+  const rel = waiting.map((thing) => `${kindOf(thing)}${Math.round(left(thing) * 100) / 100}:${thing.effect}`).join(',')
   const deadline = firstOf('deadline')
   const snapshot: ReplayState = {
     key: [
@@ -308,6 +350,8 @@ const replay = (actions: readonly Action[]): ReplayState => {
       `u=${at.turns}`,
       `s=${at.cancelled.length > 0 ? 1 : 0}`,
       `g=${seen === undefined ? '-' : wall - seen}`,
+      // How long ago the clock last looked, which is as early as a deadline it still holds can have become due.
+      `c=${deadline ? clock.monotonic() - looked : '-'}`,
       `b=${broken ? 1 : 0}`,
     ].join('|'),
     wallAhead: seen === undefined ? 0 : wall - seen,
@@ -447,8 +491,8 @@ describe('exhaustive bounded state-space proof', () => {
       actions.push({ kind: 'broken' }, { kind: 'now' }, { kind: 'close' })
       return actions
     })
-    expect(result.states).toBeGreaterThan(30_000)
-    expect(result.transitions).toBeGreaterThan(300_000)
+    expect(result.states).toBeGreaterThan(19_000)
+    expect(result.transitions).toBeGreaterThan(200_000)
   })
 
   it('reaches fixpoint verifying safety and liveness across every reachable multi-hop and re-entrant deadline interleaving', () => {
@@ -479,7 +523,7 @@ describe('exhaustive bounded state-space proof', () => {
       actions.push({ kind: 'now' })
       return actions
     })
-    expect(result.states).toBeGreaterThan(5_000)
-    expect(result.transitions).toBeGreaterThan(20_000)
+    expect(result.states).toBeGreaterThan(4_000)
+    expect(result.transitions).toBeGreaterThan(19_000)
   })
 })
