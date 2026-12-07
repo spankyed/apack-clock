@@ -1,4 +1,4 @@
-// Deterministic virtual-time driver for tests (`@apackdev/clock/full-clock/testing`).
+// Deterministic virtual-time driver for tests (`@apackdev/clock/deadline-clock/testing`).
 //
 // Wraps the real `ClockController` through `ClockSources` rather than reimplementing a second clock, so tests
 // exercise production semantics (monotonic clamping, `AbortSignal`, `ClockClosedError`, one-callback-per-turn
@@ -11,7 +11,7 @@
 // `MAX`, `>= 2^1024` to `+Infinity`, and `< -MAX` to `-Infinity`). There is no coordinate rebasing during internal
 // dispatch, `drain()`, `next()`, or `setWall()`, so side-effect-free work never perturbs future trajectories and
 // `advance()`, `drain()`, and repeated `next()` follow the exact same timeline under controlled observations.
-import { ClockController, clockInternals, type Clock } from './full-clock.ts'
+import { ClockController, clockInternals, type Clock } from './deadline-clock.ts'
 
 export interface TestClockOptions {
   /** Initial finite wall-clock reading in milliseconds since 1970, or a valid `Date` (default `0`). */

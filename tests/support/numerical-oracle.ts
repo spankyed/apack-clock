@@ -125,12 +125,33 @@ export const defineNumericalBoundaryOracle = (harness: ClockVariantHarness): voi
           delay: 2 ** -1023,
         },
         {
-          label: 'coarse origin 2^53 with delay 2',
+          label: 'adjacent representable timestamps at 1 + Number.EPSILON',
+          setup: async (t) => {
+            await t.advance(1)
+            return { activeBase: 0, resumeAnchor: 0 }
+          },
+          delay: Number.EPSILON,
+        },
+        {
+          label: 'adjacent representable timestamps across 2^53 - 1 to 2^53',
+          setup: async (t) => {
+            await t.advance(2 ** 53 - 1)
+            return { activeBase: 0, resumeAnchor: 0 }
+          },
+          delay: 1,
+        },
+        {
+          label: 'adjacent representable timestamps across 2^53 to 2^53 + 2',
           setup: async (t) => {
             await t.advance(2 ** 53)
             return { activeBase: 0, resumeAnchor: 0 }
           },
           delay: 2,
+        },
+        {
+          label: 'extreme finite span 0 -> 1e300 (bounded <= 65 probe search)',
+          setup: async () => ({ activeBase: 0, resumeAnchor: 0 }),
+          delay: 1e300,
         },
         {
           label: 'zero-length suspend at 1.5 with coarse delay 2^53 - 2',
@@ -181,9 +202,11 @@ export const defineNumericalBoundaryOracle = (harness: ClockVariantHarness): voi
     it('satisfies both exact minimum increment and active duration target on active advance()', async () => {
       const steps: readonly [number, number][] = [
         [0, 0.1],
+        [1, Number.EPSILON],
         [1, 0.1],
         [0.1, 0.2],
         [0.3, 0.4],
+        [2 ** 53 - 1, 1],
         [2 ** 53, 1],
         [2 ** 53, 2],
         [Number.MIN_VALUE, Number.MIN_VALUE],

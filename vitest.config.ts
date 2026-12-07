@@ -5,8 +5,8 @@ const variant = process.env.CLOCK_VARIANT ?? 'all'
 const specs =
   variant === 'clock'
     ? ['tests/*.spec.ts']
-    : variant === 'full-clock'
-      ? ['tests/full-clock/**/*.spec.ts']
+    : variant === 'deadline-clock'
+      ? ['tests/deadline-clock/**/*.spec.ts']
       : ['tests/**/*.spec.ts']
 
 export const shared = {

@@ -5,7 +5,7 @@
 JavaScript treats `setTimeout` and `Date.now()` as globals, which makes asynchronous code hard to coordinate, shut
 down cleanly, and test deterministically. `@apackdev/clock` gives the host one controllable clock (`ClockController`)
 and hands subsystems a small `Clock` interface—with zero dependencies and the same shape in production and deterministic
-tests.
+tests. See [docs/temporal-contract.md](docs/temporal-contract.md) for the canonical formal contract.
 
 ```ts
 import { ClockController, type Clock } from '@apackdev/clock'
@@ -38,10 +38,10 @@ first, second
 |---|---|---|
 | `@apackdev/clock` | `now`, `monotonic`, `after`, `sleep` | Duration scheduling on one indexed heap, active monotonic timeline excluding suspended spans, monotonic wall clamping |
 | `@apackdev/clock/testing` | `TestClock` for `@apackdev/clock` | Exact `BigInt` (`2^-1074` ms) virtual coordinate with `floor_f64` projections; active `advance(ms)` progresses by at least `ms` to the active duration target |
-| `@apackdev/clock/full-clock` | Above plus `until` | Two indexed heaps (`heap` and `deadlines`), wall-time eligibility, unified `(due, order)` arbitration, `O(1)` active-time accounting plus `O(k log n)` synchronous promotion |
-| `@apackdev/clock/full-clock/testing` | `TestClock` for `@apackdev/clock/full-clock` | Same exact `BigInt` virtual coordinate and active-target `advance(ms)` policy, plus exact wall-deadline reachability |
+| `@apackdev/clock/deadline-clock` | Above plus `until` | Conservative extension with two indexed heaps (`heap` and `deadlines`), wall-time eligibility, unified `(due, order)` arbitration, `O(1)` active-time accounting plus `O(k log n)` synchronous promotion |
+| `@apackdev/clock/deadline-clock/testing` | `TestClock` for `@apackdev/clock/deadline-clock` | Same exact `BigInt` virtual coordinate and active-target `advance(ms)` policy, plus exact wall-deadline reachability |
 
-Each public runtime entry (`@apackdev/clock` and `@apackdev/clock/full-clock`) exports only `ClockController`,
+Each public runtime entry (`@apackdev/clock` and `@apackdev/clock/deadline-clock`) exports only `ClockController`,
 `ClockClosedError`, and `MAX_TIMER_MS` (plus their TypeScript types). Internal testing hooks stay package-private.
 
 ## Wiring the host
@@ -61,7 +61,7 @@ powerMonitor.on('resume', controller.resume)
 ## In a test
 
 For manual deterministic stepping (backoff, debounce, heartbeats, TTL, or wall-clock jumps), import `TestClock` from
-`@apackdev/clock/testing` (or `@apackdev/clock/full-clock/testing` when testing `until()`). It wraps the real
+`@apackdev/clock/testing` (or `@apackdev/clock/deadline-clock/testing` when testing `until()`). It wraps the real
 `ClockController` via `ClockSources` rather than reimplementing a second clock, flushes microtasks after every step, and
 guards against runaway loops:
 
@@ -118,7 +118,8 @@ expected is a compile error, so host controls cannot leak to consumers by mistak
 | `testClock.setWall(wall)` | Jumps virtual wall time (`number` or `Date`, forward, backward, or non-finite) without moving monotonic time |
 | `testClock.waiting()` / `suspend()` / `resume()` / `close()` | Host lifecycle controls forwarded to the underlying `ClockController` |
 
-Notes on `TestClock` semantics (shared by `@apackdev/clock/testing` and `@apackdev/clock/full-clock/testing`):
+Notes on `TestClock` semantics (shared by `@apackdev/clock/testing` and `@apackdev/clock/deadline-clock/testing`; full
+formal rules in [docs/temporal-contract.md](docs/temporal-contract.md)):
 - **Scope of isolation:** `TestClock` controls code wired to `Clock`, not the wider JS environment — unrelated I/O or raw global `setTimeout` callbacks may still run while awaiting the `MessageChannel` microtask barrier.
 - **Exact virtual coordinate & first eligible instant:** Virtual monotonic time (`floor_f64(nowT)`) and virtual wall time (`floor_f64(wallBase + (nowT - wallAnchorT))`) are downward-rounded projections of one exact `BigInt` coordinate `nowT` in `2^-1074` ms units. Because `nowT` is never rebased on internal dispatch, `next()`, `drain()`, or `setWall()`, side-effect-free callbacks never perturb virtual monotonic or wall trajectories. `TestClock` jumps directly in `O(1)` (at most 65 monotone predicate probes for duration waits) to the first eligible representable `Number` reading (or first eligible exact virtual coordinate for wall deadlines), whereas real runtimes wake at OS timer resolution (`>= Math.ceil(left)`).
 - **Active-target `advance(ms)` policy:** While running, `advance(ms)` freezes its endpoint before dispatch as `max(nowT + exact(ms), firstEligible(monotonic() + ms))`, independent of queued callbacks. Any fresh `after(ms)` or `sleep(ms)` registered immediately before `advance(ms)` becomes due while the clock remains active, though binary64 resolution may require advancing slightly past exact `ms` — consequently, splitting an active `advance(a + b)` into `advance(a); advance(b)` need not land on the same combined endpoint. While suspended, `advance(ms)` adds exact `ms` to `nowT`.
@@ -126,16 +127,17 @@ Notes on `TestClock` semantics (shared by `@apackdev/clock/testing` and `@apackd
 - **Initial wall time:** `new TestClock({ wall })` rejects a non-finite `wall` (such as an invalid `Date`) with `RangeError`. Calling `setWall()` with a non-finite value before the first `clock.now()` causes `now()` to throw `RangeError` until a finite wall time is set.
 - **Serial stepping & throws:** `advance`, `next`, and `drain` must be awaited one at a time (concurrent calls reject). If a callback throws, stepping stops at that callback's timestamp and the error rejects the step promise.
 
-## Full clock (`@apackdev/clock/full-clock` & `/full-clock/testing`)
+## Deadline clock (`@apackdev/clock/deadline-clock` & `/deadline-clock/testing`)
 
-Import from `@apackdev/clock/full-clock` (and `@apackdev/clock/full-clock/testing`) when code also needs wall-clock
-deadlines (`clock.until(time, run)`):
+Import from `@apackdev/clock/deadline-clock` (and `@apackdev/clock/deadline-clock/testing`) when code also needs
+wall-clock deadlines (`clock.until(time, run)`):
 
 | | |
 |---|---|
 | `clock.until(time, run)` | Runs `run` once when `now()` reaches `time` (milliseconds since 1970), unless what it returns is called first. Held to wall time: moves when wall time jumps and is not held back by suspended spans |
 
-Full-clock contract details:
+Deadline-clock contract summary (see [docs/temporal-contract.md](docs/temporal-contract.md) for the complete spec):
+- **Conservative extension:** On code using only `now`, `monotonic`, `after`, and `sleep`, `@apackdev/clock/deadline-clock` behaves identically to `@apackdev/clock`.
 - **Eligibility vs. arbitration:** Duration waits (`after` / `sleep`) become eligible on active `monotonic()` (`monotonic() >= due`); wall deadlines (`until`) become eligible on clamped wall time (`now() >= time`). All eligible entries are arbitrated in one strict total `(due, order)` priority queue (`heap`), while unreached wall deadlines wait in a second indexed min-heap (`deadlines`) ordered by `(wallTarget, order)`.
 - **Promotion & scheduling ticket (`order`) reassignment:** A deadline already reached at registration (`time <= said`) enters `heap` immediately with the same placement as `after(0)` (and observes `wall`). A future deadline promoted at an observation `(raw, said)` receives a fixed active-time projection `projected = at - (said - time)` clamped below by the previous observation boundary `clear`:
   - If `projected > clear`, it keeps its registration ticket `order` (preserving ask-time tie-breaking with waits due at the same active moment).
@@ -148,9 +150,9 @@ Full-clock contract details:
 ### Errors
 
 - **Non-finite `ms` (`NaN`, `±Infinity`) or overflowing stored `Number` deadline (`monotonic() + ms` overflows to `Infinity`):** `after` throws `RangeError`; `sleep` rejects with `RangeError`.
-- **Initially non-finite `wall()`:** `now()` (and `until()` in `@apackdev/clock/full-clock`) throws `RangeError` if `wall()` has never returned a finite reading yet. Once a finite reading has been seen, later non-finite or backward readings keep what `now()` last said.
+- **Initially non-finite `wall()`:** `now()` (and `until()` in `@apackdev/clock/deadline-clock`) throws `RangeError` if `wall()` has never returned a finite reading yet. Once a finite reading has been seen, later non-finite or backward readings keep what `now()` last said.
 - **Aborted `signal`:** `sleep` cancels its wait and rejects with `signal.reason`. (If an earlier listener on `signal` suppresses the abort event via `stopImmediatePropagation()`, `sleep` rejects with `signal.reason` when it would have resolved instead of resolving.)
-- **Closed clock:** `after` (and `until` in `full-clock`) throws and `sleep` rejects with `ClockClosedError`. Match it structurally by name rather than `instanceof`, so cross-realm and duplicate package loads still match:
+- **Closed clock:** `after` (and `until` in `deadline-clock`) throws and `sleep` rejects with `ClockClosedError`. Match it structurally by name rather than `instanceof`, so cross-realm and duplicate package loads still match:
 
 ```ts
 const isClockClosed = (error: unknown): boolean =>
@@ -182,15 +184,16 @@ relies on these four contracts:
 
 ## How it is checked
 
-- **Cross-runtime specs:** unit specs ([tests/clock.spec.ts](tests/clock.spec.ts)), testing driver specs ([tests/testing.spec.ts](tests/testing.spec.ts)), shared conformance and independent numerical boundary oracle specs ([tests/conformance.spec.ts](tests/conformance.spec.ts)), and dedicated Web Worker specs ([tests/worker.spec.ts](tests/worker.spec.ts)) run in Node on Linux, macOS, and Windows, and in Chromium, Firefox, and WebKit.
+- **Cross-runtime specs:** unit specs ([tests/clock.spec.ts](tests/clock.spec.ts)), testing driver specs ([tests/testing.spec.ts](tests/testing.spec.ts)), shared conformance, failure stopping-state matrix, independent numerical boundary oracle, and pinned orderings fixture ([tests/conformance.spec.ts](tests/conformance.spec.ts)), and dedicated Web Worker specs ([tests/worker.spec.ts](tests/worker.spec.ts)) run in Node on Linux, macOS, and Windows, and in Chromium, Firefox, and WebKit.
 - **Bounded exhaustive exploration:** [tests/proof.spec.ts](tests/proof.spec.ts) drives `ClockController` directly through every reachable state within finite bounds — up to 3 waits across scheduling, cancelling, suspend/resume, early/late/stale wakeups, and close, and up to 2 waits across multi-step waits and re-entrant callbacks — checking safety at every state and verifying that every non-closed state drains to completion.
 - **Randomized traces with checked sources:** [tests/model.spec.ts](tests/model.spec.ts) runs 400 seeded traces while [tests/contracts.spec.ts](tests/contracts.spec.ts) checks all four source contracts on every call.
+- **Executable complexity & build checks:** [scripts/package-check.mjs](scripts/package-check.mjs) verifies byte-for-byte build reproducibility, emitted size ceilings, `<= 1` armed timer, zero bidirectional cross-queue churn, tombstone-free cancellation, and ordered bulk promotion on `resume()`.
 - **Every mutant is caught:** `npm run mutants` mutates `src/` and fails CI if a single mutant survives.
 
 ## What it does not do
 
 - **It does not know the machine slept.** A late timer does not distinguish sleep from throttling, so nothing here guesses. Where `monotonic` pauses during sleep, sleep is not counted; where `monotonic` ticks through sleep, waits fire on wake just as `setTimeout` does, unless the host calls `suspend()` and `resume()`.
-- **The root entry (`@apackdev/clock`) does not schedule by time of day.** `after` is for durations; opt into `@apackdev/clock/full-clock` for wall-clock `until()` deadlines ([wall-deadlines-and-sleep.md](docs/deferred/wall-deadlines-and-sleep.md)).
+- **The root entry (`@apackdev/clock`) does not schedule by time of day.** `after` is for durations; opt into `@apackdev/clock/deadline-clock` for wall-clock `until()` deadlines ([wall-deadlines-and-sleep.md](docs/deferred/wall-deadlines-and-sleep.md)).
 - **Hidden browser tabs wake seldom.** Browsers throttle hidden-tab timers (often to once per minute), so waits there may run late, and never early.
 
 ## Requirements & installing

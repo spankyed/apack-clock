@@ -7,8 +7,8 @@ const variant = process.env.CLOCK_VARIANT ?? 'all'
 const mutate =
   variant === 'clock'
     ? ['src/clock.ts', 'src/testing.ts', 'src/index.ts']
-    : variant === 'full-clock'
-      ? ['src/full-clock.ts', 'src/full-clock-index.ts', 'src/full-clock-testing.ts']
+    : variant === 'deadline-clock'
+      ? ['src/deadline-clock.ts', 'src/deadline-clock-index.ts', 'src/deadline-clock-testing.ts']
       : ['src/**/*.ts']
 
 export default {

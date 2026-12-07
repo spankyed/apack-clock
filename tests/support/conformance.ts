@@ -1,4 +1,4 @@
-// Shared conformance suite parameterized over any `@apackdev/clock` variant (`@apackdev/clock` or `@apackdev/clock/full-clock`).
+// Shared conformance suite parameterized over any `@apackdev/clock` variant (`@apackdev/clock` or `@apackdev/clock/deadline-clock`).
 import { describe, expect, it } from 'vitest'
 import type { Clock, ClockSources } from '../../src/index.ts'
 import type { TestClockOptions } from '../../src/testing.ts'
@@ -291,6 +291,109 @@ export const defineSharedClockConformance = (harness: ClockVariantHarness): void
         syncError = error
       }
       expect(isClockClosedError(syncError)).toBe(true)
+    })
+
+    it('preserves well-defined stopping states across failures, maxSteps, re-entrancy, mid-callback suspend, and mid-dispatch close', async () => {
+      // 1. Invalid / overflowing duration preserves all prior observable state.
+      const invalid = harness.createTestClock({ wall: 250 })
+      await invalid.advance(12)
+      invalid.clock.after(20, () => {})
+      const snap = { elapsed: invalid.elapsed(), active: invalid.clock.monotonic(), now: invalid.clock.now(), waiting: invalid.waiting() }
+      expect(() => invalid.clock.after(Number.NaN, () => {})).toThrow(RangeError)
+      await expect(invalid.clock.sleep(Number.POSITIVE_INFINITY)).rejects.toThrow(RangeError)
+      await expect(invalid.advance(-1)).rejects.toThrow(RangeError)
+      await expect(invalid.advance(Number.POSITIVE_INFINITY)).rejects.toThrow(RangeError)
+      expect({ elapsed: invalid.elapsed(), active: invalid.clock.monotonic(), now: invalid.clock.now(), waiting: invalid.waiting() }).toEqual(snap)
+      invalid.close()
+
+      // 2. Callback throws during advance(): earlier callbacks ran, virtual time stops at the throwing callback, later work stays runnable.
+      const throwing = harness.createTestClock({ wall: 100 })
+      const throwLog: string[] = []
+      throwing.clock.after(5, () => { throwLog.push(`before@${throwing.elapsed()}`) })
+      throwing.clock.after(10, () => { throwLog.push(`throw@${throwing.elapsed()}`); throw new Error('stop-here') })
+      throwing.clock.after(15, () => { throwLog.push(`after@${throwing.elapsed()}`) })
+      await expect(throwing.advance(20)).rejects.toThrow('stop-here')
+      expect(throwLog).toEqual(['before@5', 'throw@10'])
+      expect(throwing.elapsed()).toBe(10)
+      expect(throwing.clock.now()).toBe(110)
+      expect(throwing.waiting()).toBe(1)
+      await throwing.advance(10)
+      expect(throwLog).toEqual(['before@5', 'throw@10', 'after@15'])
+      expect(throwing.elapsed()).toBe(20)
+      expect(throwing.waiting()).toBe(0)
+      throwing.close()
+
+      // 3. maxSteps exceeded: rejects without wedging; remaining work can be processed afterward.
+      const capped = harness.createTestClock({ maxSteps: 2 })
+      const capRan: number[] = []
+      let stopLoop = false
+      const repeat = (): void => {
+        capRan.push(capped.elapsed())
+        if (!stopLoop) capped.clock.after(1, repeat)
+      }
+      capped.clock.after(1, repeat)
+      await expect(capped.advance(10)).rejects.toThrow(/maxSteps \(2\)/)
+      expect(capRan).toEqual([1, 2])
+      expect(capped.waiting()).toBe(1)
+      stopLoop = true
+      await capped.drain()
+      expect(capRan).toEqual([1, 2, 3])
+      expect(capped.waiting()).toBe(0)
+      capped.close()
+
+      // 4. Re-entrant driver operation is rejected while the enclosing advance() completes validly.
+      const reentrant = harness.createTestClock()
+      const reentrantErrors: unknown[] = []
+      let completedAfter = false
+      reentrant.clock.after(5, () => {
+        void reentrant.advance(1).catch((err) => { reentrantErrors.push(err) })
+        void reentrant.next().catch((err) => { reentrantErrors.push(err) })
+        void reentrant.drain().catch((err) => { reentrantErrors.push(err) })
+      })
+      reentrant.clock.after(10, () => { completedAfter = true })
+      await reentrant.advance(10)
+      expect(reentrantErrors).toHaveLength(3)
+      for (const err of reentrantErrors) {
+        expect(err).toBeInstanceOf(Error)
+        expect((err as Error).message).toMatch(/already stepping/)
+      }
+      expect(completedAfter).toBe(true)
+      expect(reentrant.elapsed()).toBe(10)
+      reentrant.close()
+
+      // 5. Suspension inside a callback during advance(): remaining advance span passes as suspended time, later wait stays pending until resumed.
+      const midSuspend = harness.createTestClock()
+      const suspendLog: string[] = []
+      midSuspend.clock.after(5, () => {
+        suspendLog.push(`susp@${midSuspend.clock.monotonic()}/${midSuspend.elapsed()}`)
+        midSuspend.suspend()
+      })
+      midSuspend.clock.after(10, () => {
+        suspendLog.push(`resumed@${midSuspend.clock.monotonic()}/${midSuspend.elapsed()}`)
+      })
+      await midSuspend.advance(20)
+      expect(suspendLog).toEqual(['susp@5/5'])
+      expect(midSuspend.elapsed()).toBe(20)
+      expect(midSuspend.clock.monotonic()).toBe(5)
+      expect(midSuspend.waiting()).toBe(1)
+      midSuspend.resume()
+      await midSuspend.advance(5)
+      expect(suspendLog).toEqual(['susp@5/5', 'resumed@10/25'])
+      expect(midSuspend.waiting()).toBe(0)
+      midSuspend.close()
+
+      // 6. Closure inside a callback during dispatch: no later wait runs and pending sleeps reject with ClockClosedError.
+      const midClose = harness.createTestClock()
+      let laterRan = false
+      let sleepErr: unknown
+      const pendingSleep = midClose.clock.sleep(15).catch((err) => { sleepErr = err })
+      midClose.clock.after(5, () => { midClose.close() })
+      midClose.clock.after(10, () => { laterRan = true })
+      await midClose.advance(20)
+      await pendingSleep
+      expect(laterRan).toBe(false)
+      expect(midClose.waiting()).toBe(0)
+      expect(isClockClosedError(sleepErr)).toBe(true)
     })
   })
 }

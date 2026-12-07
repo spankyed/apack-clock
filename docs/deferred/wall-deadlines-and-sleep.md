@@ -1,8 +1,8 @@
 # Wall-clock deadlines (`until`) and wake notification (`poke`)
 
 Status: originally deferred on 2026-11-24 for the default `@apackdev/clock` root entry, which remains duration-only;
-wall-clock deadlines (`until`) are now implemented as an opt-in subpath at `@apackdev/clock/full-clock` (with virtual
-driver `@apackdev/clock/full-clock/testing`).
+wall-clock deadlines (`until`) are now implemented as an opt-in subpath at `@apackdev/clock/deadline-clock` (with
+virtual driver `@apackdev/clock/deadline-clock/testing`). See [../temporal-contract.md](../temporal-contract.md).
 
 ## Why it waits
 

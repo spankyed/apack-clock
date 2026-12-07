@@ -1,7 +1,8 @@
 # apack-clock
 
 A clock a program is handed in place of `setTimeout`, `Date.now()`, and `performance.now()`. `README.md` holds the
-public contract; this file holds internal design details, vocabulary, proof-domain bounds, and contributor rules.
+public overview, [docs/temporal-contract.md](docs/temporal-contract.md) holds the canonical behavioral specification,
+and this file holds internal design details, vocabulary, proof-domain bounds, and contributor rules.
 
 ## Layout
 
@@ -15,25 +16,27 @@ public contract; this file holds internal design details, vocabulary, proof-doma
     progression coordinate (`2^-1074` ms units, `floor_f64` projections), monotone forward-predicate boundary search
     (`firstFloatIn`, `<= 65` evaluations), active-target `advance()`, async microtask-flushing `advance()`/`next()`/`drain()`,
     `elapsed()`, `setWall()`, and `maxSteps` runaway protection.
-- **Full variant (`@apackdev/clock/full-clock` & `@apackdev/clock/full-clock/testing`):**
-  - `src/full-clock.ts` adds wall-clock `until(time, run)` with two indexed min-heaps (`heap` and `deadlines`),
-    one unified `(due, order)` arbitration queue, `projected <= clear` clamping and ticket reassignment, and
-    `armed.left` cross-queue wake-plan stability. `src/full-clock-index.ts` re-exports only the public
-    `@apackdev/clock/full-clock` contract (keeping `clockInternals` internal).
-  - `src/full-clock-testing.ts` wraps full `ClockController` with the same exact `BigInt` progression coordinate,
-    forward-predicate wait search, exact closed-form wall-deadline reachability, and active-target `advance()`.
+- **Deadline variant (`@apackdev/clock/deadline-clock` & `@apackdev/clock/deadline-clock/testing`):**
+  - `src/deadline-clock.ts` conservatively extends the duration clock with wall-clock `until(time, run)` using two
+    indexed min-heaps (`heap` and `deadlines`), one unified `(due, order)` arbitration queue, `projected <= clear`
+    clamping and ticket reassignment, and `armed.left` cross-queue wake-plan stability. `src/deadline-clock-index.ts`
+    re-exports only the public `@apackdev/clock/deadline-clock` contract (keeping `clockInternals` internal).
+  - `src/deadline-clock-testing.ts` wraps deadline `ClockController` with the same exact `BigInt` progression
+    coordinate, forward-predicate wait search, exact closed-form wall-deadline reachability, and active-target `advance()`.
 - **Specs & verification:**
   - `tests/clock.spec.ts`, `tests/testing.spec.ts`, `tests/conformance.spec.ts`, `tests/proof.spec.ts`,
     `tests/model.spec.ts`, `tests/contracts.spec.ts`, `tests/worker.spec.ts` cover the default variant.
   - `tests/support/conformance.ts`, `tests/support/numerical-oracle.ts`, and `tests/support/orderings-compat.ts` hold
-    shared conformance invariants, an independent numerical boundary oracle (without importing production arithmetic
-    helpers), and a pinned `@apackdev/orderings` common-profile compatibility fixture run against both variants.
-  - `tests/full-clock/` holds the full-clock variant specs (scoped via `CLOCK_VARIANT=clock|full-clock|all` in
-    `vitest.config.ts`, `stryker.config.mjs`, and `.github/workflows/ci.yml`).
-- `docs/deferred/` records deferred design notes and variant history.
-- `scripts/` is what CI and a release run: build determinism and size/cost checks (`package-check.mjs`), consumer
-  runtime + TS 5.7 ES2023 typecheck smoke (`package-smoke.mjs`), `publint` + `attw` (`package-lint.mjs`), and the
-  check that no workflow publishes to npm (`workflows-check.mjs`).
+    shared conformance & stopping-state invariants, an independent numerical boundary oracle (without importing
+    production arithmetic helpers), and a pinned `@apackdev/orderings` common-profile compatibility fixture run against
+    both variants.
+  - `tests/deadline-clock/` holds the deadline-clock variant specs plus the cross-variant differential conformance
+    suite (`differential.spec.ts`), scoped via `CLOCK_VARIANT=clock|deadline-clock|all` in `vitest.config.ts`,
+    `stryker.config.mjs`, and `.github/workflows/ci.yml`.
+- `docs/temporal-contract.md` is the canonical contract; `docs/deferred/` records variant history.
+- `scripts/` is what CI and a release run: build determinism, size ceilings, and deterministic complexity/resource
+  checks (`package-check.mjs`), consumer runtime + TS 5.7 ES2023 typecheck smoke (`package-smoke.mjs`), `publint` +
+  `attw` (`package-lint.mjs`), and the check that no workflow publishes to npm (`workflows-check.mjs`).
 
 ## Internals to preserve
 
@@ -50,7 +53,7 @@ public contract; this file holds internal design details, vocabulary, proof-doma
 
 ## Proof-domain bounds
 
-Claims about ordering, heap operations, virtual stepping, and relational equivalence hold within these explicit bounds:
+See [docs/temporal-contract.md](docs/temporal-contract.md) for the full specification. Key bounds:
 
 - **Scheduling tickets (`seq` / `order`):** unique `Number`-valued integers assigned sequentially; uniqueness relies on
   fewer than `Number.MAX_SAFE_INTEGER` (`2^53 - 1`) ticket assignments per controller instance.
@@ -61,7 +64,7 @@ Claims about ordering, heap operations, virtual stepping, and relational equival
   loops queued before the `MessageChannel` barrier settles.
 - **Relational & trajectory claims:** invariance across `advance()`, `drain()`, and repeated `next()`, and invariance
   to side-effect-free callbacks, assume controlled observations (no unmodeled external nondeterminism, and in
-  `full-clock`, no added/removed wall-observing `until()` calls that shift `said` across wall jumps).
+  `deadline-clock`, no added/removed wall-observing `until()` calls that shift `said` across wall jumps).
 - **Exact-deadline domain:** always distinguish between the stored `Number` deadline (`monotonic() + ms`), the first
   eligible representable `Number` raw reading (`activeAtRaw(raw) >= due`), and the first eligible exact virtual
   coordinate (`nowT` in `2^-1074` ms units).
@@ -84,7 +87,7 @@ Use these eight words consistently across `src/`, comments, specs, and docs:
 ## Rules
 
 - **Nothing runs early**, whatever a timer does. What is due is decided by reading `monotonic` (and `wall` for
-  `until()` in `full-clock`), never by a timer having woken. Sub-millisecond remainders round up (`Math.ceil`) so OS
+  `until()` in `deadline-clock`), never by a timer having woken. Sub-millisecond remainders round up (`Math.ceil`) so OS
   jitter never spins at `0 ms`.
 - **Nothing is guessed from a late timer.** It does not say whether the machine slept. Whoever is told says so through
   `suspend()` and `resume()`.

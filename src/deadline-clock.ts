@@ -233,7 +233,7 @@ const makeTurns = (): { readonly turn: ClockSources['turn']; close(): void } => 
   }
 }
 
-/** Package-internal hooks used by `@apackdev/clock/full-clock/testing`; never re-exported from `@apackdev/clock/full-clock`. */
+/** Package-internal hooks used by `@apackdev/clock/deadline-clock/testing`; never re-exported from `@apackdev/clock/deadline-clock`. */
 export interface ClockInternal {
   /**
    * Exact active monotonic moment the next thing is due on the count, where one waits: a deadline whose time has

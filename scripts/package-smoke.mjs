@@ -24,8 +24,8 @@ try {
   fs.writeFileSync(path.join(consumer, 'entries.mjs'), `
 import * as clock from '@apackdev/clock'
 import * as testing from '@apackdev/clock/testing'
-import * as fullClock from '@apackdev/clock/full-clock'
-import * as fullTesting from '@apackdev/clock/full-clock/testing'
+import * as deadlineClock from '@apackdev/clock/deadline-clock'
+import * as deadlineTesting from '@apackdev/clock/deadline-clock/testing'
 const expectedPublic = JSON.stringify(['ClockClosedError', 'ClockController', 'MAX_TIMER_MS'])
 if (JSON.stringify(Object.keys(clock).sort()) !== expectedPublic) {
   throw new Error('@apackdev/clock leaked unexpected exports: ' + Object.keys(clock).sort().join(', '))
@@ -40,18 +40,18 @@ await tc.advance(10)
 await done
 tc.close()
 if (!woke) throw new Error('@apackdev/clock/testing TestClock failed to wake sleep')
-if (JSON.stringify(Object.keys(fullClock).sort()) !== expectedPublic) {
-  throw new Error('@apackdev/clock/full-clock leaked unexpected exports: ' + Object.keys(fullClock).sort().join(', '))
+if (JSON.stringify(Object.keys(deadlineClock).sort()) !== expectedPublic) {
+  throw new Error('@apackdev/clock/deadline-clock leaked unexpected exports: ' + Object.keys(deadlineClock).sort().join(', '))
 }
-for (const name of ['ClockClosedError', 'ClockController']) if (typeof fullClock[name] !== 'function') throw new Error('@apackdev/clock/full-clock has no ' + name)
-if (fullClock.MAX_TIMER_MS !== 0x7fffffff) throw new Error('@apackdev/clock/full-clock has no MAX_TIMER_MS')
-if (typeof fullTesting.TestClock !== 'function') throw new Error('@apackdev/clock/full-clock/testing has no TestClock')
-const ftc = new fullTesting.TestClock({ wall: 1_000 })
+for (const name of ['ClockClosedError', 'ClockController']) if (typeof deadlineClock[name] !== 'function') throw new Error('@apackdev/clock/deadline-clock has no ' + name)
+if (deadlineClock.MAX_TIMER_MS !== 0x7fffffff) throw new Error('@apackdev/clock/deadline-clock has no MAX_TIMER_MS')
+if (typeof deadlineTesting.TestClock !== 'function') throw new Error('@apackdev/clock/deadline-clock/testing has no TestClock')
+const dtc = new deadlineTesting.TestClock({ wall: 1_000 })
 let reached
-ftc.clock.until(1_025, () => { reached = ftc.clock.now() })
-await ftc.advance(25)
-ftc.close()
-if (reached !== 1_025) throw new Error('@apackdev/clock/full-clock/testing TestClock ran until() at ' + reached)
+dtc.clock.until(1_025, () => { reached = dtc.clock.now() })
+await dtc.advance(25)
+dtc.close()
+if (reached !== 1_025) throw new Error('@apackdev/clock/deadline-clock/testing TestClock ran until() at ' + reached)
 `)
   execFileSync(process.execPath, ['entries.mjs'], { cwd: consumer, stdio: 'inherit' })
   fs.writeFileSync(path.join(consumer, 'consumer.ts'), `
@@ -65,14 +65,14 @@ import {
 } from '@apackdev/clock'
 import { TestClock, type TestClockOptions } from '@apackdev/clock/testing'
 import {
-  ClockController as FullClockController,
-  ClockClosedError as FullClockClosedError,
-  MAX_TIMER_MS as FULL_MAX_TIMER_MS,
-  type Clock as FullClock,
-  type ClockSleepOptions as FullClockSleepOptions,
-  type ClockSources as FullClockSources,
-} from '@apackdev/clock/full-clock'
-import { TestClock as FullTestClock, type TestClockOptions as FullTestClockOptions } from '@apackdev/clock/full-clock/testing'
+  ClockController as DeadlineClockController,
+  ClockClosedError as DeadlineClockClosedError,
+  MAX_TIMER_MS as DEADLINE_MAX_TIMER_MS,
+  type Clock as DeadlineClock,
+  type ClockSleepOptions as DeadlineClockSleepOptions,
+  type ClockSources as DeadlineClockSources,
+} from '@apackdev/clock/deadline-clock'
+import { TestClock as DeadlineTestClock, type TestClockOptions as DeadlineTestClockOptions } from '@apackdev/clock/deadline-clock/testing'
 
 const minimal: Clock = { now: () => 0, monotonic: () => 0, after: () => () => {}, sleep: async () => {} }
 const controller = new ClockController()
@@ -95,16 +95,16 @@ const testMonoMs: number = testHandoff.monotonic()
 const elapsedMs: number = tc.elapsed()
 // @ts-expect-error TestClock must not be assignable to Clock.
 const leakedTest: Clock = tc
-const fullMinimal: FullClock = { now: () => 0, monotonic: () => 0, after: () => () => {}, until: () => () => {}, sleep: async () => {} }
-const fullController = new FullClockController()
-const fullHandoff: FullClock = fullController.clock
-const fullCancel: () => void = fullHandoff.until(Date.now() + 1_000, () => {})
-fullCancel()
-const fullOpts: FullClockSleepOptions = {}
-const fullPartial: Partial<FullClockSources> = {}
-const fullTcOpts: FullTestClockOptions = { wall: 1_000, maxSteps: 100 }
-const fullTc = new FullTestClock(fullTcOpts)
-const fullTestHandoff: FullClock = fullTc.clock
+const deadlineMinimal: DeadlineClock = { now: () => 0, monotonic: () => 0, after: () => () => {}, until: () => () => {}, sleep: async () => {} }
+const deadlineController = new DeadlineClockController()
+const deadlineHandoff: DeadlineClock = deadlineController.clock
+const deadlineCancel: () => void = deadlineHandoff.until(Date.now() + 1_000, () => {})
+deadlineCancel()
+const deadlineOpts: DeadlineClockSleepOptions = {}
+const deadlinePartial: Partial<DeadlineClockSources> = {}
+const deadlineTcOpts: DeadlineTestClockOptions = { wall: 1_000, maxSteps: 100 }
+const deadlineTc = new DeadlineTestClock(deadlineTcOpts)
+const deadlineTestHandoff: DeadlineClock = deadlineTc.clock
 void minimal
 void monoMs
 void leaked
@@ -116,12 +116,12 @@ void elapsedMs
 void leakedTest
 void ClockClosedError
 void MAX_TIMER_MS
-void fullMinimal
-void fullOpts
-void fullPartial
-void fullTestHandoff
-void FullClockClosedError
-void FULL_MAX_TIMER_MS
+void deadlineMinimal
+void deadlineOpts
+void deadlinePartial
+void deadlineTestHandoff
+void DeadlineClockClosedError
+void DEADLINE_MAX_TIMER_MS
 `)
   const tsc57 = path.join(root, 'node_modules', 'typescript-5.7', 'bin', 'tsc')
   // 1. Browser ES2023+DOM consumer (`types: []`, no `ESNext.Disposable`, `skipLibCheck: false`): proves dist/index.d.ts

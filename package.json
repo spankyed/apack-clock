@@ -16,13 +16,13 @@
       "types": "./dist/testing.d.ts",
       "import": "./dist/testing.js"
     },
-    "./full-clock": {
-      "types": "./dist/full-clock-index.d.ts",
-      "import": "./dist/full-clock-index.js"
+    "./deadline-clock": {
+      "types": "./dist/deadline-clock-index.d.ts",
+      "import": "./dist/deadline-clock-index.js"
     },
-    "./full-clock/testing": {
-      "types": "./dist/full-clock-testing.d.ts",
-      "import": "./dist/full-clock-testing.js"
+    "./deadline-clock/testing": {
+      "types": "./dist/deadline-clock-testing.d.ts",
+      "import": "./dist/deadline-clock-testing.js"
     }
   },
   "files": [
