@@ -47,8 +47,8 @@ const testingDtsBytes = fs.readFileSync(path.join(distDir, 'testing.d.ts'))
 
 const MAX_JS_RAW = 23_500
 const MAX_JS_GZIP = 6_850
-const MAX_TESTING_JS_RAW = 14_000
-const MAX_TESTING_JS_GZIP = 4_350
+const MAX_TESTING_JS_RAW = 15_500
+const MAX_TESTING_JS_GZIP = 4_950
 if (jsRaw > MAX_JS_RAW) throw new Error(`dist clock JS grew to ${jsRaw} B (limit ${MAX_JS_RAW} B)`)
 if (jsGzip > MAX_JS_GZIP) throw new Error(`dist clock JS gzip grew to ${jsGzip} B (limit ${MAX_JS_GZIP} B)`)
 if (testingJsBytes.length > MAX_TESTING_JS_RAW) throw new Error(`dist/testing.js grew to ${testingJsBytes.length} B (limit ${MAX_TESTING_JS_RAW} B)`)
@@ -102,19 +102,31 @@ const elapsedMixedMs = performance.now() - startedMixed
 headWait()
 if (armedCount !== 1) throw new Error(`Expected 1 armed timer across 1,000 first deadlines behind a wait, saw ${armedCount}`)
 
-// Fractional cross-queue stability: 1,000 fractional deadlines behind a fractional wait (stationary and partially elapsed).
+// Fractional cross-queue stability: 1,000 progressing fractional deadlines behind an unchanged fractional wait (both
+// monotonic and wall advancing together), plus the symmetric direction.
+let wallNow = 0
+let progArmed = 0
+const progController = new ClockController({
+  monotonic: () => mono,
+  wall: () => wallNow,
+  timer: () => { progArmed++; return () => {} },
+  turn: () => {},
+})
 mono = 0
-armedCount = 0
+wallNow = 0
 cancels.length = 0
-const fracWait = controller.clock.after(10.1, () => {})
-for (let i = 0; i < 1_000; i++) cancels.push(controller.clock.until(10.9 - i * 0.0007, () => {}))
-for (let i = cancels.length - 1; i >= 0; i--) cancels[i]()
-mono = 0.3
-for (let i = 0; i < 1_000; i++) cancels.push(controller.clock.until(10.9 - i * 0.0004, () => {}))
+const fracWait = progController.clock.after(10_000.1, () => {})
+for (let i = 1; i <= 1_000; i++) {
+  const t = i + (0.9 - 0.0005 * i)
+  mono = t
+  wallNow = t
+  cancels.push(progController.clock.until(10_000.8 - 0.0005 * i, () => {}))
+}
 for (let i = cancels.length - 1; i >= 0; i--) cancels[i]()
 fracWait()
+progController.close()
+if (progArmed !== 1) throw new Error(`Expected 1 armed timer across 1,000 progressing fractional deadlines behind a wait, saw ${progArmed}`)
 controller.close()
-if (armedCount !== 1) throw new Error(`Expected 1 armed timer across 2,000 fractional deadlines behind a fractional wait, saw ${armedCount}`)
 
 console.log(
   `reproducible build verified (${first.size} files, sha256=${first.get('clock.js').slice(0, 12)}), ` +

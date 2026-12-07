@@ -35,18 +35,21 @@ public contract; this file holds internal design details, vocabulary, and contri
 ## Internals to preserve
 
 - **Indexed binary min-heap (`O(log n)` remove-on-cancel):** each entry tracks its current `index` so cancelling
-  removes it directly without leaving tombstones or walking the queue.
+  removes it directly without leaving tombstones or walking the queue. Signed 32-bit bit-shift index arithmetic
+  (`(index << 1) + 1`, `(index - 1) >> 1`) supports up to `< 2^30` concurrent entries in a queue; `nextSeq` (`number`)
+  provides unique total-order tickets for up to `2^53` registrations/clamped promotions per clock lifetime.
 - **No mid-callback timer churn (`running` guard):** while a due callback executes, `arm()` defers until `finally` so
   multiple `after()` / cancel edits inside one callback settle into at most one underlying timer call.
 - **Stale wakeup guard (`armed.token`):** every armed underlying timer carries a fresh object token so a cancelled
   timer firing late cannot disarm or leak a newer timer.
-- **A timer that wakes in time anyway is left alone (`armed.ms`, `armed.armedAt`, `armed.queue`):** a new first of
-  the waits, or of the deadlines whose time has not come, sets the timer again only where it is due sooner than what
-  remains on the armed timer (`armedLeft`: `armed.ms - (raw - armed.armedAt)`, a difference, which stays exact from
-  any start of `monotonic`), and calling off the first of a heap only where the timer was set for that heap
-  (`heap.length > 0 && wait <= deadline ? heap : deadlines`, so a deadline further off than a number holds is still
-  the deadlines'). A wait and a deadline never set a timer for each other's sake while the other is due first. No
-  timer is set while a deadline whose time has come waits: a turn is asked for.
+- **A timer that wakes in time anyway is left alone (`armed.ms`, `armed.left`, `armed.armedAt`, `armed.queue`):** a new
+  first of the waits, or of the deadlines whose time has not come, sets the timer again only where it is neither covered
+  by the rounded timer budget (`Math.ceil(left) >= armedLeft(raw)`) nor behind the unchanged controlling entry's wake
+  plan (`left >= armed.left - (raw - armed.armedAt)`), and calling off the first of a heap only where the timer was set
+  for that heap (`heap.length > 0 && wait <= deadline ? heap : deadlines`, so a deadline further off than a number holds
+  is still the deadlines'). A wait and a deadline never set a timer for each other's sake while the other is due first,
+  even across fractional clock progression. No timer is set while a deadline whose time has come waits: a turn is asked
+  for.
 - **Unified active monotonic timeline (`O(1)` active-time accounting; `O(k log n)` deadline promotion):** `after()`,
   `arm()`, `next()`, and `clock.monotonic()` all use `activeBase + ((suspended ?? from.monotonic()) - resumeAnchor)`,
   so duration waits' `due` values never change and `resume()` never re-heapifies duration waits (`O(1)` when no
@@ -88,14 +91,22 @@ public contract; this file holds internal design details, vocabulary, and contri
   calls `arm()` with fresh post-callback readings for the next scheduling decision. `wall` is read only by a `look`, or
   by `now()` with no deadline waiting; `now()` reads `monotonic` only while a deadline waits for its time. A `look` is
   handed the reading of `monotonic` taken before it reads `wall`, so `clear` is no later than the wall time it read.
-- **The testing driver completely decouples monotonic and wall timelines (`monoOrigin`, `wallBase`, `wallOrigin`,
-  `stepPos`, `stepLimit`) and solves exact float64 lower bounds (`firstFloatIn`, `addDown`):** `monotonic()` is
-  `monoOrigin + stepPos` and is never modified by `setWall()` (inside or outside `advance()`), and `advance(ms)`
-  validates and commits the exact `monoOrigin + ms` endpoint. Wall time is the exact floor-to-float64 sum
-  `addDown(wallBase, wallOrigin + stepPos)` (via Knuth's TwoSum), which changes anchors only on explicit `setWall()`
-  and never rounds up early past integer/dyadic targets. Both waits and deadlines find their exact least eligible
-  representable progress via 64-bit ordered float binary search (`firstFloatIn`, <= 63 evaluations), ensuring
-  `next()`/`advance()` agreement and no-op independence.
+- **The testing driver uses one exact `BigInt` progression coordinate (`nowT`, `wallBaseT`, `wallAnchorT`, `stepLimitT`)
+  in `2^-1074` ms units with downward-rounded float64 projections (`floatToExact`, `exactToFloat`, `firstFloatIn`):**
+  `monotonic()` is `exactToFloat(nowT, false)` and `wall()` is `exactToFloat(wallBaseT + (nowT - wallAnchorT), false)`,
+  accumulating the exact binary64 values of supplied `advance(ms)` increments without additional summation rounding.
+  Downward projection maps `[-Number.MAX_VALUE, Number.MAX_VALUE]` to exact `floor_f64`, `(Number.MAX_VALUE, 2^1024)` to
+  `Number.MAX_VALUE`, `>= 2^1024` to `+Infinity` (explicit overflow policy: rejected by `advance()` for monotonic time
+  before mutating state, ignored/clamped via `said` for wall time), and `< -Number.MAX_VALUE` to `-Infinity`. There is
+  no coordinate rebasing during internal dispatch, `drain()`, `next()`, or `setWall()`, so side-effect-free work never
+  perturbs future trajectories, `advance()`/`drain()`/`next()` execute identically under controlled observations, and
+  nonzero `setWall()` resets keep full wall precision at any elapsed scale without intermediate overflow. `reachT` is
+  closed-form (`O(1)` in queue size `n`, bounded `<= 2,099`-bit arithmetic) over finite targets (`<= Number.MAX_VALUE`,
+  never selecting an overflowing wall instant); `waitT` searches ordered finite float64 raw monotonic readings
+  (`firstFloatIn`, `<= 65` evaluations: 2 endpoint checks + up to 63 bisections) and maps `raw` into `nowT` via
+  `floor_f64(t) >= raw` iff `t >= floatToExact(raw)`. `advance(ms)` advances `nowT` by exact `floatToExact(ms)` for
+  `targetT < 2^1024` (never advancing `nowT` beyond `nowT + floatToExact(ms)`). `maxSteps` bounds counted dispatches
+  rather than infinite synchronous callbacks or microtask loops.
 
 ## Glossary (one voice)
 

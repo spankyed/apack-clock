@@ -301,13 +301,14 @@ export class ClockController {
      */
     let clear = 0
     /**
-     * The one armed timer, tagged by identity so a stale wakeup cannot disarm a newer one: how long it was set for,
-     * the reading of `from.monotonic()` when it was set, and the heap whose first it was set for.
+     * The one armed timer, tagged by identity so a stale wakeup cannot disarm a newer one: rounded delay `ms`,
+     * controlling `left`, `from.monotonic()` at arm time, and the heap it serves.
      */
     let armed: {
       readonly token: object
       readonly cancel: () => void
       readonly ms: number
+      readonly left: number
       readonly armedAt: number
       readonly queue: Entry[]
     } | undefined
@@ -435,7 +436,7 @@ export class ClockController {
       })
       // Of a wait and a deadline as far off, the timer is for both, and is kept as the wait's. With no wait, it is
       // the deadline's however far off that is: further than a number holds, it is as far as no wait at all.
-      armed = { token, cancel, ms, armedAt: raw, queue: heap.length > 0 && wait <= deadline ? heap : deadlines }
+      armed = { token, cancel, ms, left, armedAt: raw, queue: heap.length > 0 && wait <= deadline ? heap : deadlines }
     }
 
     /** Runs the first due entry under the single `(due, order)` total order on `heap`, one entry per turn. */
@@ -454,8 +455,11 @@ export class ClockController {
       try { run() } finally { running = false; arm() }
     }
 
-    /** Whether the armed timer wakes no later than re-arming for `left` (which rounds up with `Math.ceil`), where `left > 0`. */
-    const covered = (left: number, raw: number): boolean => armed !== undefined && left > 0 && Math.ceil(left) >= armedLeft(raw)
+    /** Whether `armed` already covers `left > 0` (by rounded `Math.ceil(left)` or controlling `armed.left`). */
+    const covered = (left: number, raw: number): boolean =>
+      armed !== undefined &&
+      left > 0 &&
+      (Math.ceil(left) >= armedLeft(raw) || left >= armed.left - (raw - armed.armedAt))
 
     /**
      * Sees to the timer for the deadlines' sake, the clock having looked. The clock is not told when the time of day

@@ -1159,6 +1159,92 @@ describe('setting the time of day', () => {
     fracD.clock.until(1_000_010.5, () => {})
     expect(fracD.at.set).toEqual([11])
 
+    // Cross-queue fractional timer-plan stability while both sources progress (and re-arming when genuinely earlier):
+    // 1. Stationary earlier-in-same-ceil-bucket deadline (`10.05 < 10.1`, `ceil === 11`) leaves `11` armed.
+    const sameBucket = made()
+    sameBucket.clock.after(10.1, () => {})
+    sameBucket.clock.until(1_000_010.05, () => {})
+    expect(sameBucket.at.set).toEqual([11])
+    sameBucket.controller.close()
+
+    // 1b. Non-head `after()` behind a covered wait head, and non-head `until()` after a sub-SET_AFTER_MS wall jump, do not re-arm.
+    const nonHeadAfter = made()
+    nonHeadAfter.clock.after(10.1, () => {})
+    nonHeadAfter.clock.after(10.05, () => {})
+    nonHeadAfter.at.mono = 0.3
+    nonHeadAfter.clock.after(9.76, () => {})
+    expect(nonHeadAfter.at.set).toEqual([11])
+    nonHeadAfter.controller.close()
+
+    const nonHeadUntil = made()
+    nonHeadUntil.at.mono = 0
+    nonHeadUntil.at.wall = 0
+    nonHeadUntil.clock.until(10, () => {})
+    nonHeadUntil.at.wall = 1.5
+    nonHeadUntil.clock.until(20, () => {})
+    expect(nonHeadUntil.at.set).toEqual([10])
+    nonHeadUntil.controller.close()
+
+    // 2. Progressing wait -> later deadline (including nonzero `armedAt`), exact tie, and genuinely earlier re-arm.
+    const progWait = made()
+    progWait.at.mono = 10
+    progWait.at.wall = 10
+    progWait.clock.after(10.1, () => {})
+    progWait.at.mono = 10.3
+    progWait.at.wall = 10.3
+    progWait.clock.until(20.2, () => {})
+    progWait.clock.until(20.1, () => {})
+    expect(progWait.at.set).toEqual([11])
+    progWait.clock.until(20.0, () => {})
+    expect(progWait.at.set).toEqual([11, 10])
+    progWait.controller.close()
+
+    // 3. Symmetric: progressing deadline -> later wait leaves the timer alone, genuinely earlier wait re-arms.
+    const progDeadline = made()
+    progDeadline.at.mono = 10
+    progDeadline.at.wall = 10
+    progDeadline.clock.until(20.1, () => {})
+    progDeadline.at.mono = 10.3
+    progDeadline.at.wall = 10.3
+    progDeadline.clock.after(9.9, () => {})
+    progDeadline.clock.after(9.8, () => {})
+    expect(progDeadline.at.set).toEqual([11])
+    progDeadline.clock.after(9.7, () => {})
+    expect(progDeadline.at.set).toEqual([11, 10])
+    progDeadline.controller.close()
+
+    // 4. 1,000 progressing fractional deadlines behind an unchanged fractional wait cause zero timer replacements.
+    const progLoop = made()
+    progLoop.at.mono = 0
+    progLoop.at.wall = 0
+    progLoop.clock.after(10_000.1, () => {})
+    for (let i = 1; i <= 1_000; i++) {
+      const t = i + (0.9 - 0.0005 * i)
+      progLoop.at.mono = t
+      progLoop.at.wall = t
+      progLoop.clock.until(10_000.8 - 0.0005 * i, () => {})
+    }
+    expect(progLoop.at.set).toEqual([10_001])
+    expect(progLoop.controller.waiting()).toBe(1_001)
+    progLoop.controller.close()
+
+    // 5. An overdue armed timer does not swallow immediately-due work that requires a new turn.
+    const overdue = made()
+    overdue.at.mono = 0
+    overdue.at.wall = 0
+    overdue.clock.after(10, () => {})
+    overdue.at.mono = 25
+    overdue.at.wall = 25
+    let dueWaitRan = false
+    let dueDeadlineRan = false
+    overdue.clock.after(0, () => { dueWaitRan = true })
+    overdue.clock.until(25, () => { dueDeadlineRan = true })
+    expect(overdue.at.turns).toBe(1)
+    overdue.at.settle()
+    expect(dueWaitRan).toBe(true)
+    expect(dueDeadlineRan).toBe(true)
+    overdue.controller.close()
+
     // When wall was set back, a new deadline head whose distance by wall exceeds armed.ms does not churn the timer.
     const setBack = made()
     setBack.clock.now()
