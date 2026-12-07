@@ -1,16 +1,19 @@
 // A clock a program is handed in place of `setTimeout`, `Date.now()`, and `performance.now()`: something to run after
-// this long, something to run at this time of day, elapsed monotonic time, and the time it is. What waits is in three
-// heaps: the waits, ordered by when each is due; the deadlines whose time has not come, ordered by the time each is
-// for; and the deadlines whose time has come, in the order it came. At most one timer is armed, for whichever is due
-// first.
+// this long, something to run at this time of day, elapsed monotonic time, and the time it is. What waits is in two
+// indexed binary min-heaps: `heap` (duration waits and promoted wall deadlines, under one strict `(due, order)` total
+// order on active `monotonic()`) and `deadlines` (future wall deadlines whose time has not yet come, ordered by
+// `(wallTarget, order)`). At most one timer is armed, for whichever is due first.
 //
 // Both `after` and `monotonic()` share one active monotonic timeline that excludes suspended spans, so setting the
-// time of day moves nothing `after` waits for and `resume()` is O(1). The time it is comes from `wall`, and is never
-// earlier than what `now` last said; a deadline is due once what `now` says has reached it, so it is held to the time
-// of day, moves when that is set, and is not held back by a suspended span.
+// time of day moves nothing `after` waits for and `resume()` does O(1) active-time accounting (plus O(k log n)
+// synchronous promotion when `k` wall deadlines became eligible during suspension). The time it is comes from `wall`,
+// and is never earlier than what `now` last said; a deadline is eligible once what `now` says has reached it, so it is
+// held to the time of day, moves when that is set, and is not held back by a suspended span.
 //
-// Everything due runs in the order it became due. A wait became due at its moment on `monotonic()`. A deadline became
-// due when the time of day reached its time, and the clock places that on `monotonic()` once, as it sees that it has.
+// Eligible entries run under one strict total order `(due, order)`. A wait uses its active-time `due` and registration
+// `order`. A future deadline promoted at an observation receives a fixed active-time projection `at - (now - target)`
+// bounded below by the preceding observation boundary `clear`: strictly after `clear` it retains its registration
+// `order`; at or before `clear` it receives a fresh `order` in target-time order behind entries already assigned `clear`.
 //
 // What it reads and what wakes it are handed in (`ClockSources`). A program hands in nothing and gets the real ones; a
 // spec hands in its own and chooses when each thing happens.
@@ -66,9 +69,9 @@ export interface Clock {
   monotonic(): number
   /**
    * Runs `run` once when `ms` have passed on `monotonic()`, unless what it returns is called first. Never before it is
-   * due (to IEEE-754 double precision), and never inline: on a turn of its own, alone. What is due runs in the order
-   * it became due, an `until` among them, and of two that became due at the same moment, the one asked first runs
-   * first. Less than nothing is nothing. Throws `RangeError` for a non-finite `ms` or overflowing deadline, and
+   * due (to IEEE-754 double precision), and never inline: on a turn of its own, alone. Eligible waits and reached
+   * deadlines share one strict total `(due, order)` priority queue, with registration `order` breaking ordinary ties.
+   * Less than nothing is nothing. Throws `RangeError` for a non-finite `ms` or overflowing deadline, and
    * `ClockClosedError` once closed.
    */
   after(ms: number, run: () => void): () => void
@@ -76,10 +79,11 @@ export interface Clock {
    * Runs `run` once when the time of day reaches `time`, in milliseconds since 1970, unless what it returns is called
    * first: once `now()` says `time` or later, and never before that. Never inline: on a turn of its own, alone.
    *
-   * What is due runs in the order it became due, an `after` among them. This became due when the time of day reached
-   * `time`, or as it was asked for where the time of day already had: so it runs behind what was due before it and
-   * ahead of what is asked after it, as `after(0, run)` in its place would. Of two that became due at the same
-   * moment, the one asked first runs first.
+   * Eligible waits and reached deadlines share one strict total `(due, order)` priority queue. A deadline already
+   * reached when requested receives the same immediate placement as `after(0)` (and also observes `wall`). A future
+   * deadline promoted at an observation gets a fixed active-time projection bounded below by the preceding observation
+   * boundary `clear`: strictly after `clear` it retains its registration `order`; at or before `clear` it receives a
+   * fresh `order` in target-time order behind entries already assigned `clear`.
    *
    * It is held to the time of day and not to `monotonic()`: setting the time of day moves it, and a suspended span
    * does not hold it back, so one whose time passed while suspended runs on `resume()`. Throws `RangeError` for a
@@ -450,8 +454,8 @@ export class ClockController {
       try { run() } finally { running = false; arm() }
     }
 
-    /** Whether the timer that is set wakes in time anyway for what is `left` from being due, where that is not now. */
-    const covered = (left: number, raw: number): boolean => armed !== undefined && left > 0 && left >= armedLeft(raw)
+    /** Whether the armed timer wakes no later than re-arming for `left` (which rounds up with `Math.ceil`), where `left > 0`. */
+    const covered = (left: number, raw: number): boolean => armed !== undefined && left > 0 && Math.ceil(left) >= armedLeft(raw)
 
     /**
      * Sees to the timer for the deadlines' sake, the clock having looked. The clock is not told when the time of day

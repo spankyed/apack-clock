@@ -82,20 +82,20 @@ public contract; this file holds internal design details, vocabulary, and contri
   and due sooner than the timer wakes, and touches no timer otherwise: with the time of day never set, a timer set by
   it wakes less than that after, so asking the time sets none. `until()` looks, puts its entry in, and sees to the
   timer once, so it never sets a timer only to set another.
-- **Each source is read at most once in one operation:** `after`, `until`, `now`, a wake (`next`), calling one off,
-  `suspend()`, and `resume()` each read `monotonic` once at most and `wall` once at most, and hand the readings on
-  (`arm(rawMono, rawWall)`), so one operation sees one moment. `wall` is read only by a `look`, or by `now()` with no
-  deadline waiting: `after` and a wake read it only while a deadline waits for its time. A `look` is handed the
-  reading of `monotonic` taken before it reads `wall`, so the moment it keeps as `clear` is no later than the time of
-  day it read. `now()` reads `monotonic` only while a deadline waits for its time.
-- **The testing driver maintains scheduling-independent virtual time (`monoBase`, `since`, `wallBase`, `wallOrigin`):**
-  `monotonic()` is `monoBase + since` and `wall()` is `wallBase + (since - wallOrigin)`. Wall anchors change **only**
-  on explicit `setWall()` calls — never on scheduling or dispatch — so registering no-op deadlines cannot drift wall
-  time or alter unrelated callbacks. `setWall()` outside `advance()` resets `monoBase` and `since = 0` for full
-  precision at coarse monotonic origins (`2 ** 53`, `2 ** 60`), while mid-advance `setWall()` updates only
-  `(wallBase, wallOrigin)`, leaving `monoBase` and `limit` invariant. In `nextWake()`, both waits
-  (`activeAt(limit) >= due`) and deadlines (`wallAt(limit) >= deadline`) honor their authoritative forward due
-  predicate at `limit`.
+- **Minimal source reads per scheduling decision:** `after`, `until`, `now`, calling one off, `suspend()`, and
+  `resume()` each read `monotonic` once at most and `wall` once at most, passing readings on (`arm(rawMono, rawWall)`).
+  A wake (`next`) takes one pre-callback reading to decide dispatch, and after the user callback returns, `finally`
+  calls `arm()` with fresh post-callback readings for the next scheduling decision. `wall` is read only by a `look`, or
+  by `now()` with no deadline waiting; `now()` reads `monotonic` only while a deadline waits for its time. A `look` is
+  handed the reading of `monotonic` taken before it reads `wall`, so `clear` is no later than the wall time it read.
+- **The testing driver completely decouples monotonic and wall timelines (`monoOrigin`, `wallBase`, `wallOrigin`,
+  `stepPos`, `stepLimit`) and solves exact float64 lower bounds (`firstFloatIn`, `addDown`):** `monotonic()` is
+  `monoOrigin + stepPos` and is never modified by `setWall()` (inside or outside `advance()`), and `advance(ms)`
+  validates and commits the exact `monoOrigin + ms` endpoint. Wall time is the exact floor-to-float64 sum
+  `addDown(wallBase, wallOrigin + stepPos)` (via Knuth's TwoSum), which changes anchors only on explicit `setWall()`
+  and never rounds up early past integer/dyadic targets. Both waits and deadlines find their exact least eligible
+  representable progress via 64-bit ordered float binary search (`firstFloatIn`, <= 63 evaluations), ensuring
+  `next()`/`advance()` agreement and no-op independence.
 
 ## Glossary (one voice)
 

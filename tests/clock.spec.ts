@@ -883,6 +883,40 @@ describe('a wait and a deadline together', () => {
     expect(subUlp.at.turns).toBe(1)
     subUlp.at.settle()
     expect(subUlp.ran).toEqual(['sub'])
+
+    // Fractional work behind the other queue does not cancel and rearm the same rounded host timer (both directions).
+    const fracDeadlines = made()
+    fracDeadlines.clock.after(10.1, fracDeadlines.note('w'))
+    for (let i = 0; i < 100; i++) fracDeadlines.clock.until(1_000_010.9 - i * 0.007, fracDeadlines.note(`d${i}`))
+    expect(fracDeadlines.at.set).toEqual([11])
+
+    const fracWaits = made()
+    fracWaits.clock.until(1_000_010.1, fracWaits.note('d'))
+    for (let i = 0; i < 100; i++) fracWaits.clock.after(10.9 - i * 0.007, fracWaits.note(`w${i}`))
+    expect(fracWaits.at.set).toEqual([11])
+
+    // Partially elapsed fractional wait: work behind the rounded remaining budget leaves the timer alone.
+    const partialFrac = made()
+    partialFrac.clock.after(10.1, partialFrac.note('w'))
+    partialFrac.at.mono = 0.3
+    partialFrac.at.wall = 1_000_000.3
+    partialFrac.clock.until(1_000_010.8, partialFrac.note('d'))
+    expect(partialFrac.at.set).toEqual([11])
+
+    // Non-head ask in the SAME heap whose `Math.ceil(left)` is smaller than the partially-elapsed armed timer
+    // leaves the armed timer alone (testing `heap[0] !== wasFirst` and `deadlines[0] !== wasFirst` directly).
+    const nonHeadWait = made()
+    nonHeadWait.clock.after(100.1, nonHeadWait.note('a'))
+    nonHeadWait.at.mono = 0.5
+    nonHeadWait.clock.after(99.8, nonHeadWait.note('b'))
+    expect(nonHeadWait.at.set).toEqual([101])
+
+    const nonHeadDeadline = made()
+    nonHeadDeadline.clock.until(1_000_100.1, nonHeadDeadline.note('a'))
+    nonHeadDeadline.at.mono = 0.5
+    nonHeadDeadline.at.wall = 1_000_000.5
+    nonHeadDeadline.clock.until(1_000_100.3, nonHeadDeadline.note('b'))
+    expect(nonHeadDeadline.at.set).toEqual([101])
   })
 
   it('sets the timer again, as something is called off, only where it was what the timer was set for', () => {
