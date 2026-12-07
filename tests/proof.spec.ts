@@ -2,19 +2,31 @@
 //
 // Unlike the seeded property suite (`model.spec.ts`), which samples long random trajectories, this BFS explores
 // EVERY reachable interleaving of scheduling, cancellation, suspend/resume, early/on-time/late timer wakeups, stale
-// cancelled wakeups, turns, close, multi-hop delays, and re-entrant callbacks up to a finite bound.
+// cancelled wakeups, turns, close, multi-hop delays, and re-entrant callbacks up to a finite bound, and of deadlines
+// with the time of day set forward, set back, read as no time, and asked for.
 //
 // At every reachable state it verifies:
-//   - Safety: never early, never twice, never called off, never while suspended or closed, FIFO on ties, <= 1 timer,
-//     exact waiting(), and ClockClosedError on after() after close.
+//   - Safety: never early (a wait by the count, a deadline by what the clock has seen of the time of day), never
+//     twice, never called off, never while suspended or closed, FIFO on ties, <= 1 timer, set for what is first,
+//     exact waiting(), and ClockClosedError on after() and until() after close.
 //   - Liveness: every reachable non-closed state drains to quiescence in finite steps with every waiting callback
 //     executed in exact (due, seq) order.
 import { describe, expect, it } from 'vitest'
-import { ClockController, ClockClosedError, MAX_TIMER_MS } from '../src/index.ts'
+import { ClockController, ClockClosedError, MAX_TIMER_MS, type ClockSources } from '../src/index.ts'
 import { world } from './support/world.ts'
 
+type Effect = 'none' | 'ask0' | 'until0' | 'now' | 'cancelNext' | 'suspend' | 'close' | 'throw'
+
 type Action =
-  | { readonly kind: 'ask'; readonly ms: number; readonly effect?: 'none' | 'ask0' | 'cancelNext' | 'suspend' | 'close' | 'throw' }
+  | { readonly kind: 'ask'; readonly ms: number; readonly effect?: Effect }
+  /** A deadline for a time this far from what the clock says the time is. */
+  | { readonly kind: 'until'; readonly from: number; readonly effect?: Effect }
+  /** The time of day is set, this far from where it was. */
+  | { readonly kind: 'wall'; readonly by: number }
+  /** The time of day stops reading as a time, or reads as one again. */
+  | { readonly kind: 'broken' }
+  /** The clock is asked the time. */
+  | { readonly kind: 'now' }
   | { readonly kind: 'cancel'; readonly slot: number }
   | { readonly kind: 'suspend' }
   | { readonly kind: 'resume'; readonly span: number }
@@ -25,7 +37,9 @@ type Action =
 
 interface Thing {
   readonly id: number
-  readonly effect: NonNullable<Extract<Action, { kind: 'ask' }>['effect']>
+  /** A wait, due at a moment on the count, or a deadline, due at a time of day. */
+  readonly kind: 'wait' | 'deadline'
+  readonly effect: Effect
   readonly waitMs: number
   readonly scheduledMono: number
   due: number
@@ -42,13 +56,42 @@ interface ReplayState {
   readonly hasTimer: boolean
   readonly hasTurn: boolean
   readonly hasStale: boolean
+  /** How far the time of day is from what the clock has seen of it: ahead where it has not looked, behind where it was set back. */
+  readonly wallAhead: number
+  /** How far the time of day is past the earliest deadline that waits, or short of it where less than nothing. */
+  readonly wallPast: number
 }
 
 const replay = (actions: readonly Action[]): ReplayState => {
   const at = world()
-  const controller = new ClockController(at.sources)
+  /** The latest finite time of day the clock has read: what it says the time is, and what a deadline is due by. */
+  let seen: number | undefined
+  /** What the clock read of the time of day last, and what it had read and seen when it set the timer that is set. */
+  let read = Number.NaN
+  let armed = { read: Number.NaN, seen: undefined as number | undefined }
+  const sources: ClockSources = {
+    ...at.sources,
+    wall: () => {
+      read = at.sources.wall()
+      if (Number.isFinite(read)) seen = seen === undefined ? read : Math.max(seen, read)
+      return read
+    },
+    timer: (ms, run) => {
+      armed = { read, seen }
+      return at.sources.timer(ms, run)
+    },
+  }
+  const controller = new ClockController(sources)
   const { clock } = controller
   const things: Thing[] = []
+  /** The time of day where it reads as one; `at.wall` is this, or no time at all while `broken`. */
+  let wall = at.wall
+  let broken = false
+  const setWall = (to: number, isBroken: boolean): void => {
+    wall = to
+    broken = isBroken
+    at.wall = broken ? Number.NaN : wall
+  }
   let stopped: number | undefined
   let suspendedTotal = 0
   let lastMono = Number.NEGATIVE_INFINITY
@@ -59,32 +102,51 @@ const replay = (actions: readonly Action[]): ReplayState => {
     if (!cond) throw new Error(`${message}\ntrace: ${JSON.stringify(actions)}`)
   }
   const waits = (): Thing[] => things.filter((thing) => thing.state === 'waits')
-  const first = (): Thing | undefined => waits().reduce<Thing | undefined>((best, thing) => (!best || thing.due < best.due ? thing : best), undefined)
+  /** How long until a thing is due, on its own clock: nothing or less once it is. */
+  const left = (thing: Thing): number => thing.due - (thing.kind === 'wait' ? clock.monotonic() : seen!)
+  /** The first of a kind: the earliest due, and of those the one asked for first. */
+  const firstOf = (kind: Thing['kind']): Thing | undefined => waits().reduce<Thing | undefined>((best, thing) => (thing.kind === kind && (!best || thing.due < best.due) ? thing : best), undefined)
+  /** The one to run next: the first wait or the first deadline, whichever has been due longer, and of two as long, the one asked first. */
+  const first = (): Thing | undefined => {
+    const wait = firstOf('wait')
+    const deadline = firstOf('deadline')
+    if (!wait || !deadline) return wait ?? deadline
+    return left(deadline) < left(wait) || (left(deadline) === left(wait) && deadline.id < wait.id) ? deadline : wait
+  }
 
-  const ask = (ms: number, effect: NonNullable<Extract<Action, { kind: 'ask' }>['effect']> = 'none'): void => {
-    const waitMs = Math.max(0, ms)
+  const ask = (kind: Thing['kind'], by: number, effect: Effect = 'none'): void => {
+    const waitMs = kind === 'wait' ? Math.max(0, by) : 0
     const scheduledMono = clock.monotonic()
     const thing: Thing = {
       id: things.length,
+      kind,
       effect,
       waitMs,
       scheduledMono,
-      due: scheduledMono + waitMs,
+      due: kind === 'wait' ? scheduledMono + waitMs : clock.now() + by,
       state: 'waits',
       off: () => {},
     }
     things.push(thing)
-    thing.off = clock.after(ms, () => {
+    const run = (): void => {
       holds(!closed, `${thing.id} ran after close`)
       holds(stopped === undefined, `${thing.id} ran while suspended`)
       holds(thing.state === 'waits', `${thing.id} ran when ${thing.state}`)
-      holds(clock.monotonic() >= thing.due, `${thing.id} ran early at ${clock.monotonic()} < ${thing.due}`)
-      holds(clock.monotonic() - thing.scheduledMono >= thing.waitMs, `${thing.id} elapsed ${clock.monotonic() - thing.scheduledMono} < ${thing.waitMs}`)
+      if (kind === 'wait') {
+        holds(clock.monotonic() >= thing.due, `${thing.id} ran early at ${clock.monotonic()} < ${thing.due}`)
+        holds(clock.monotonic() - thing.scheduledMono >= thing.waitMs, `${thing.id} elapsed ${clock.monotonic() - thing.scheduledMono} < ${thing.waitMs}`)
+      } else {
+        holds(seen! >= thing.due, `${thing.id} ran early, the time of day seen to be ${seen} < ${thing.due}`)
+      }
       holds(first() === thing, `${thing.id} ran ahead of ${first()?.id}`)
       holds(++inTurn === 1, `${thing.id} shared a turn`)
       thing.state = 'ran'
       if (effect === 'ask0') {
-        ask(0, 'none')
+        ask('wait', 0, 'none')
+      } else if (effect === 'until0') {
+        ask('deadline', 0, 'none')
+      } else if (effect === 'now') {
+        clock.now()
       } else if (effect === 'cancelNext') {
         const next = first()
         if (next) { next.off(); next.state = 'off' }
@@ -99,7 +161,8 @@ const replay = (actions: readonly Action[]): ReplayState => {
       } else if (effect === 'throw') {
         throw new Error('reentrant-boom')
       }
-    })
+    }
+    thing.off = kind === 'wait' ? clock.after(by, run) : clock.until(thing.due, run)
   }
 
   const checkInvariants = (): void => {
@@ -118,8 +181,17 @@ const replay = (actions: readonly Action[]): ReplayState => {
     } else if (stopped !== undefined) {
       holds(at.timers.length === 0, 'suspended clock has an active timer')
     } else if (at.turns === 0) {
-      holds(!next || next.due > mono, `due item ${next?.id} left waiting with no turn`)
+      // At rest: nothing the clock could know to be due is left waiting, and the timer is for the first of what is
+      // not. A deadline's share of it is counted from what the time of day read as the timer was set, where it read
+      // as a time, and from what the clock had seen where it did not.
+      holds(!next || left(next) > 0, `due item ${next?.id} left waiting with no turn`)
       holds(at.timers.length === (next ? 1 : 0), `timer count ${at.timers.length} disagrees with waits ${live.length}`)
+      const timer = at.timers[0]
+      if (timer) {
+        const lefts = live.map((thing) => thing.kind === 'wait' ? thing.due - mono : thing.due - (Number.isFinite(armed.read) ? armed.read : armed.seen!))
+        const expected = Math.min(Math.ceil(Math.min(...lefts)), MAX_TIMER_MS)
+        holds(timer.ms === expected, `the timer is for ${timer.ms}, expected ${expected}`)
+      }
     } else {
       holds(at.timers.length === 0, 'timer armed while turn is pending')
     }
@@ -137,7 +209,25 @@ const replay = (actions: readonly Action[]): ReplayState => {
 
   for (const action of actions) {
     if (action.kind === 'ask') {
-      step(() => { ask(action.ms, action.effect) })
+      step(() => { ask('wait', action.ms, action.effect) })
+    } else if (action.kind === 'until' && seen === undefined && broken) {
+      // The clock has read no time of day yet, and there is none to read: there is nothing to hold a deadline to.
+      let threwRange = false
+      try { clock.until(0, () => {}) } catch (error) { threwRange = error instanceof RangeError }
+      holds(threwRange, 'until() with no time of day read yet must throw RangeError')
+      step(() => {})
+    } else if (action.kind === 'until') {
+      step(() => { ask('deadline', action.from, action.effect) })
+    } else if (action.kind === 'wall') {
+      step(() => { setWall(wall + action.by, broken) })
+    } else if (action.kind === 'broken') {
+      step(() => { setWall(wall, !broken) })
+    } else if (action.kind === 'now') {
+      step(() => {
+        let said: number | undefined
+        try { said = clock.now() } catch (error) { holds(error instanceof RangeError, 'now() threw what is not a RangeError') }
+        holds(said === seen, `the time is said to be ${said}, and the clock has seen ${seen}`)
+      })
     } else if (action.kind === 'cancel') {
       const target = things[action.slot]!
       step(() => { target.off(); if (target.state === 'waits') target.state = 'off' })
@@ -169,14 +259,19 @@ const replay = (actions: readonly Action[]): ReplayState => {
       let threwClosed = false
       try { clock.after(0, () => {}) } catch (error) { threwClosed = error instanceof ClockClosedError }
       holds(threwClosed, 'after() on closed clock must throw ClockClosedError')
+      threwClosed = false
+      try { clock.until(0, () => {}) } catch (error) { threwClosed = error instanceof ClockClosedError }
+      holds(threwClosed, 'until() on closed clock must throw ClockClosedError')
       step(() => { at.settle() })
     }
   }
 
   // Build canonical relative-time abstract state snapshot BEFORE running the liveness drain.
   const waiting = waits()
-  const base = clock.monotonic()
-  const rel = waiting.map((thing) => `${Math.round((thing.due - base) * 100) / 100}:${thing.effect}`).join(',')
+  // A wait is where it is from the count, and a deadline from what the clock has seen of the time of day: what the
+  // clock does next is the same wherever on either the whole of it sits.
+  const rel = waiting.map((thing) => `${thing.kind === 'wait' ? 'w' : 'd'}${Math.round(left(thing) * 100) / 100}:${thing.effect}`).join(',')
+  const deadline = firstOf('deadline')
   const snapshot: ReplayState = {
     key: [
       closed ? 'C' : stopped !== undefined ? 'S' : 'R',
@@ -185,7 +280,11 @@ const replay = (actions: readonly Action[]): ReplayState => {
       `t=${at.timers[0]?.ms ?? -1}`,
       `u=${at.turns}`,
       `s=${at.cancelled.length > 0 ? 1 : 0}`,
+      `g=${seen === undefined ? '-' : wall - seen}`,
+      `b=${broken ? 1 : 0}`,
     ].join('|'),
+    wallAhead: seen === undefined ? 0 : wall - seen,
+    wallPast: deadline ? wall - deadline.due : Number.NEGATIVE_INFINITY,
     closed,
     suspended: stopped !== undefined,
     asked: things.length,
@@ -195,8 +294,10 @@ const replay = (actions: readonly Action[]): ReplayState => {
     hasStale: at.cancelled.length > 0,
   }
 
-  // Liveness proof from this reachable state: draining must execute every waiting item in finite steps.
+  // Liveness proof from this reachable state: draining must execute every waiting item in finite steps, the time of
+  // day reading as a time and going on as the count does.
   if (!closed) {
+    step(() => { setWall(wall, false) })
     let hops = 0
     for (;;) {
       if (stopped !== undefined) {
@@ -216,7 +317,7 @@ const replay = (actions: readonly Action[]): ReplayState => {
       if (at.timers.length === 0) break
       hops++
       holds(hops < 200, 'liveness failed: non-terminating timer loop')
-      step(() => { at.wake(0) })
+      step(() => { setWall(wall + at.timers[0]!.ms, false); at.wake(0) })
     }
     holds(waits().length === 0, `liveness failed: ${waits().length} waiting items never ran`)
     holds(controller.waiting() === 0, `liveness failed: waiting()=${controller.waiting()} after drain`)
@@ -297,5 +398,60 @@ describe('exhaustive bounded state-space proof', () => {
     })
     expect(result.states).toBeGreaterThan(200)
     expect(result.transitions).toBeGreaterThan(1_000)
+  })
+
+  it('reaches fixpoint verifying safety and liveness across every reachable state of deadlines and waits together (up to 3 items, the time of day set forward and back, read as no time, and asked for)', () => {
+    const result = explore((state) => {
+      if (state.closed) return []
+      const actions: Action[] = []
+      if (state.asked < 3) {
+        actions.push({ kind: 'until', from: -1 }, { kind: 'until', from: 0 }, { kind: 'until', from: 1 }, { kind: 'until', from: 2 }, { kind: 'ask', ms: 0 }, { kind: 'ask', ms: 1 })
+      }
+      for (const slot of state.waitingSlots) actions.push({ kind: 'cancel', slot })
+      if (!state.suspended) actions.push({ kind: 'suspend' })
+      else actions.push({ kind: 'resume', span: 0 }, { kind: 'resume', span: 1 })
+      if (state.hasTimer) actions.push({ kind: 'wake', late: -0.5 }, { kind: 'wake', late: 0 }, { kind: 'wake', late: 1 })
+      if (state.hasStale) actions.push({ kind: 'stale' })
+      if (state.hasTurn) actions.push({ kind: 'turn' })
+      // The time of day goes no further than two from what the clock has seen of it, either way, and no further
+      // than two past a deadline that waits: past that, every state is one already seen, only further along.
+      if (state.wallAhead < 2 && state.wallPast < 2) actions.push({ kind: 'wall', by: 1 })
+      if (state.wallAhead > -2) actions.push({ kind: 'wall', by: -1 })
+      actions.push({ kind: 'broken' }, { kind: 'now' }, { kind: 'close' })
+      return actions
+    })
+    expect(result.states).toBeGreaterThan(30_000)
+    expect(result.transitions).toBeGreaterThan(300_000)
+  })
+
+  it('reaches fixpoint verifying safety and liveness across every reachable multi-hop and re-entrant deadline interleaving', () => {
+    const result = explore((state) => {
+      if (state.closed) return []
+      const actions: Action[] = []
+      if (state.asked < 2) {
+        actions.push(
+          { kind: 'until', from: MAX_TIMER_MS + 1, effect: 'none' },
+          { kind: 'until', from: 0, effect: 'until0' },
+          { kind: 'until', from: 1, effect: 'ask0' },
+          { kind: 'until', from: 1, effect: 'now' },
+          { kind: 'until', from: 1, effect: 'cancelNext' },
+          { kind: 'until', from: 1, effect: 'suspend' },
+          { kind: 'until', from: 1, effect: 'close' },
+          { kind: 'until', from: 1, effect: 'throw' },
+          { kind: 'ask', ms: 1, effect: 'until0' },
+        )
+      }
+      for (const slot of state.waitingSlots) actions.push({ kind: 'cancel', slot })
+      if (!state.suspended) actions.push({ kind: 'suspend' })
+      else actions.push({ kind: 'resume', span: 1 })
+      if (state.hasTimer) actions.push({ kind: 'wake', late: -0.5 }, { kind: 'wake', late: 0 })
+      if (state.hasTurn) actions.push({ kind: 'turn' })
+      // A deadline that is far off is got near to a hop at a time, and one that is near, a millisecond at a time.
+      if (Number.isFinite(state.wallPast) && state.wallPast < -2) actions.push({ kind: 'wall', by: Math.min(MAX_TIMER_MS, -state.wallPast - 1) })
+      else if (state.wallAhead < 1 && state.wallPast < 1) actions.push({ kind: 'wall', by: 1 })
+      return actions
+    })
+    expect(result.states).toBeGreaterThan(5_000)
+    expect(result.transitions).toBeGreaterThan(20_000)
   })
 })

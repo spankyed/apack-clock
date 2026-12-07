@@ -1,9 +1,13 @@
-// A clock held to what a clock is with nothing about how: a list of things, each with the moment it is due. Runs
-// drawn from a seed ask for things, call them off (including re-entrantly), suspend and resume the count, throw from
-// callbacks, set the time of day, wake the clock on time, late, very late and early (including sub-ms jitter),
-// fire stale cancelled timers, and close the clock — checking every invariant after every step.
+// A clock held to what a clock is with nothing about how: a list of things, each with the moment it is due, a wait
+// on the count and a deadline on the time of day. Runs drawn from a seed ask for both, call them off (including
+// re-entrantly), suspend and resume the count, throw from callbacks, set the time of day forward and back and to no
+// time at all, wake the clock on time, late, very late and early (including sub-ms jitter), fire stale cancelled
+// timers, and close the clock — checking every invariant after every step.
+//
+// What the clock has seen of the time of day is watched from outside it, at the source it reads: a deadline is held to
+// what the clock itself could know, without the spec asking the clock anything.
 import { describe, expect, it } from 'vitest'
-import { ClockController, ClockClosedError, MAX_TIMER_MS } from '../src/index.ts'
+import { ClockController, ClockClosedError, MAX_TIMER_MS, type ClockSources } from '../src/index.ts'
 import { world } from './support/world.ts'
 
 /** Numbers drawn from a seed: the same seed, the same draws. */
@@ -13,16 +17,37 @@ const seeded = (seed: number) => {
   return { int: (below: number): number => Math.floor(next() * below), pick: <T>(from: readonly T[]): T => from[Math.floor(next() * from.length)]! }
 }
 
-type Thing = { readonly id: number; readonly due: number; state: 'waits' | 'ran' | 'off'; off(): void }
+/** A wait, due at a moment on the count, or a deadline, due at a time of day. */
+type Thing = { readonly id: number; readonly kind: 'wait' | 'deadline'; readonly due: number; state: 'waits' | 'ran' | 'off'; off(): void }
 
 /** One run: `steps` things done, drawn from `seed`, and then everything left let run. Throws for the first thing that does not hold. */
-const run = (seed: number, steps: number): { ran: number; hops: number } => {
+const run = (seed: number, steps: number): { ran: number; deadlines: number; hops: number } => {
   const random = seeded(seed)
   const at = world()
-  const controller = new ClockController(at.sources)
+  /** The latest finite time of day the clock has read: what it says the time is, and what a deadline is due by. */
+  let seen: number | undefined
+  /** What the clock read of the time of day last, and what it had read and seen when it set the timer that is set. */
+  let read = Number.NaN
+  let armed = { read: Number.NaN, seen: undefined as number | undefined }
+  const sources: ClockSources = {
+    ...at.sources,
+    wall: () => {
+      read = at.sources.wall()
+      if (Number.isFinite(read)) seen = seen === undefined ? read : Math.max(seen, read)
+      return read
+    },
+    timer: (ms, run) => {
+      armed = { read, seen }
+      return at.sources.timer(ms, run)
+    },
+  }
+  const controller = new ClockController(sources)
   const { clock } = controller
   const things: Thing[] = []
   const did: string[] = []
+  /** The time of day where it reads as one; `at.wall` is this, or no time at all while `broken`. */
+  let wall = at.wall
+  let broken = false
   let stopped: number | undefined
   let suspendedTotal = 0
   let lastMono = Number.NEGATIVE_INFINITY
@@ -32,37 +57,57 @@ const run = (seed: number, steps: number): { ran: number; hops: number } => {
   let highest = Number.NEGATIVE_INFINITY
   const holds = (held: boolean, what: string): void => { if (!held) throw new Error(`${what}\nseed ${seed}, after:\n  ${did.slice(-12).join('\n  ')}`) }
   const waits = (): Thing[] => things.filter((thing) => thing.state === 'waits')
-  /** The one that is to run next: the earliest due, and of those the one asked for first. */
-  const first = (): Thing | undefined => waits().reduce<Thing | undefined>((best, thing) => (!best || thing.due < best.due ? thing : best), undefined)
+  /** How long until a thing is due, on its own clock: nothing or less once it is. */
+  const left = (thing: Thing): number => thing.due - (thing.kind === 'wait' ? clock.monotonic() : seen!)
+  /** The first of a kind: the earliest due, and of those the one asked for first. */
+  const firstOf = (kind: Thing['kind']): Thing | undefined => waits().reduce<Thing | undefined>((best, thing) => (thing.kind === kind && (!best || thing.due < best.due) ? thing : best), undefined)
+  /**
+   * The one that is to run next: the first wait or the first deadline, whichever has been due longer or is due
+   * sooner, each by its own clock, and of two as long, the one asked for first.
+   */
+  const first = (): Thing | undefined => {
+    const wait = firstOf('wait')
+    const deadline = firstOf('deadline')
+    if (!wait || !deadline) return wait ?? deadline
+    const ahead = left(deadline) - left(wait)
+    return ahead < 0 || (ahead === 0 && deadline.id < wait.id) ? deadline : wait
+  }
+
+  /** What a thing does as it runs, having checked that it may: re-entrant asks, cancels, suspends, and throws. */
+  const ran = (thing: Thing) => (): void => {
+    holds(thing.state === 'waits', `${thing.id} ran, and it had ${thing.state === 'ran' ? 'run already' : 'been called off'}`)
+    holds(stopped === undefined, `${thing.id} ran while suspended`)
+    if (thing.kind === 'wait') holds(clock.monotonic() >= thing.due, `${thing.id} ran at ${clock.monotonic()}, before it was due at ${thing.due}`)
+    else holds(seen! >= thing.due, `${thing.id} ran with the time of day seen to be ${seen}, before its time of ${thing.due}`)
+    holds(first() === thing, `${thing.id} ran ahead of ${first()?.id}, which was due first`)
+    holds(++inTurn === 1, `${thing.id} ran in a turn something else had run in`)
+    thing.state = 'ran'
+    const action = random.int(12)
+    if (action < 2) {
+      ask(random.pick([0, 0, 3, 40]))
+    } else if (action === 2) {
+      const other = random.pick(waits().length ? waits() : [undefined])
+      if (other) { other.off(); other.state = 'off' }
+    } else if (action === 3) {
+      controller.suspend()
+      stopped = at.mono
+    } else if (action === 4) {
+      throw new Error(`boom-${thing.id}`)
+    } else if (action < 7) {
+      askUntil(random.pick([-5, 0, 0, 3, 40]))
+    }
+  }
 
   const ask = (ms: number): void => {
-    const thing: Thing = {
-      id: things.length,
-      due: clock.monotonic() + Math.max(0, ms),
-      state: 'waits',
-      off: clock.after(ms, () => {
-        holds(thing.state === 'waits', `${thing.id} ran, and it had ${thing.state === 'ran' ? 'run already' : 'been called off'}`)
-        holds(stopped === undefined, `${thing.id} ran while suspended`)
-        holds(clock.monotonic() >= thing.due, `${thing.id} ran at ${clock.monotonic()}, before it was due at ${thing.due}`)
-        holds(first() === thing, `${thing.id} ran ahead of ${first()?.id}, which was due first`)
-        holds(++inTurn === 1, `${thing.id} ran in a turn something else had run in`)
-        thing.state = 'ran'
-        // Re-entrant asks, cancels, suspends, and throws from inside a callback.
-        const action = random.int(10)
-        if (action < 2) {
-          ask(random.pick([0, 0, 3, 40]))
-        } else if (action === 2) {
-          const other = random.pick(waits().length ? waits() : [undefined])
-          if (other) { other.off(); other.state = 'off' }
-        } else if (action === 3) {
-          controller.suspend()
-          stopped = at.mono
-        } else if (action === 4) {
-          throw new Error(`boom-${thing.id}`)
-        }
-      }),
-    }
+    const thing: Thing = { id: things.length, kind: 'wait', due: clock.monotonic() + Math.max(0, ms), state: 'waits', off: () => {} }
     things.push(thing)
+    thing.off = clock.after(ms, ran(thing))
+  }
+  /** A deadline, for a time this far from what the clock says now: before it, at it, or after. */
+  const askUntil = (from: number): void => {
+    const thing: Thing = { id: things.length, kind: 'deadline', due: clock.now() + from, state: 'waits', off: () => {} }
+    things.push(thing)
+    thing.off = clock.until(thing.due, ran(thing))
   }
   /** A turn of the spec's own: what it does is not what a clock ran. */
   const turn = (what: string, go: () => void): void => {
@@ -87,27 +132,48 @@ const run = (seed: number, steps: number): { ran: number; hops: number } => {
     if (stopped !== undefined) {
       holds(at.timers.length === 0, 'a timer is armed while suspended')
     } else if (at.turns === 0) {
-      // At rest: nothing due is left waiting, and the timer is for the first of what is not, or as far as one goes.
-      holds(!next || next.due > mono, `${next?.id} was due at ${next?.due} and is left waiting at ${mono}`)
+      // At rest: nothing the clock could know to be due is left waiting, and the timer is for the first of what is
+      // not, or as far as one goes. A deadline's share of it is counted from what the time of day read as the timer
+      // was set, where it read as a time, and from what the clock had seen where it did not.
+      holds(!next || left(next) > 0, `${next?.id} was due at ${next?.due} and is left waiting at ${mono}, the time of day seen to be ${seen}`)
       holds(at.timers.length === (next ? 1 : 0), `${at.timers.length} timers are set with ${live.length} things waiting`)
       const timer = at.timers[0]
-      if (timer && next) {
-        const expectedDelay = Math.min(Math.ceil(next.due - mono), MAX_TIMER_MS)
+      if (timer) {
+        const lefts = live.map((thing) => thing.kind === 'wait' ? thing.due - mono : thing.due - (Number.isFinite(armed.read) ? armed.read : armed.seen!))
+        const expectedDelay = Math.min(Math.ceil(Math.min(...lefts)), MAX_TIMER_MS)
         holds(timer.ms === expectedDelay, `the timer is for ${timer.ms}, expected ${expectedDelay}`)
       }
     } else {
       holds(at.timers.length === 0, 'a timer is set while something due waits for its turn')
     }
+    // Asked the time, the clock says the latest it has been, and that is all it has seen of it.
     const said = clock.now()
-    highest = Math.max(highest, at.wall)
+    if (!broken) highest = Math.max(highest, at.wall)
+    holds(said === seen, `the time is said to be ${said}, and the clock has seen ${seen}`)
     holds(said >= lastSaid, `the time went back from ${lastSaid} to ${said}`)
     holds(said === highest, `the time is said to be ${said}, and the latest the time of day has been is ${highest}`)
     lastSaid = said
   }
 
+  /** Sets the time of day, as a time or as none. */
+  const setWall = (to: number, isBroken: boolean): void => {
+    wall = to
+    broken = isBroken
+    at.wall = broken ? random.pick([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) : wall
+  }
+
+  // As it starts: nothing waits, and the clock has seen the time of day once.
+  check()
   for (let step = 0; step < steps; step++) {
-    const what = random.int(13)
-    if (what < 4) {
+    const what = random.int(17)
+    if (what >= 13) {
+      if (what < 16) {
+        const from = random.pick([-5, 0, 0, 0.4, 1, 5, 20, 100, 1_000, 3_600_000, MAX_TIMER_MS + 7])
+        turn(`asked for the time of day ${from} from now`, () => { askUntil(from) })
+      } else {
+        turn(broken ? 'the time of day reads as a time again' : 'the time of day reads as no time', () => { setWall(wall, !broken) })
+      }
+    } else if (what < 4) {
       const ms = random.pick([0, 0, 0.4, 1, 5, 5, 20, 100, 1_000, -3, MAX_TIMER_MS + 7, MAX_TIMER_MS * 3])
       turn(`asked for ${ms}`, () => { ask(ms) })
     } else if (what < 6) {
@@ -121,7 +187,7 @@ const run = (seed: number, steps: number): { ran: number; hops: number } => {
     } else if (what < 10) {
       turn('a turn', () => { at.turn() })
     } else if (what < 11) {
-      turn('the time of day was set', () => { at.wall += random.pick([1, 500, -500, -86_400_000, 3_600_000]) })
+      turn('the time of day was set', () => { setWall(wall + random.pick([1, 5, 500, -500, -86_400_000, 3_600_000]), broken) })
     } else if (what < 12) {
       if (at.cancelled.length > 0) {
         const stale = random.pick(at.cancelled)
@@ -158,13 +224,18 @@ const run = (seed: number, steps: number): { ran: number; hops: number } => {
     let threwClosed = false
     try { clock.after(1, () => {}) } catch (error) { threwClosed = error instanceof ClockClosedError }
     holds(threwClosed, 'after() on a closed clock did not throw ClockClosedError')
+    threwClosed = false
+    try { clock.until(1, () => {}) } catch (error) { threwClosed = error instanceof ClockClosedError }
+    holds(threwClosed, 'until() on a closed clock did not throw ClockClosedError')
     const ranBefore = things.filter((thing) => thing.state === 'ran').length
     at.settle()
     holds(things.filter((thing) => thing.state === 'ran').length === ranBefore, 'something ran after close')
-    return { ran: ranBefore, hops: 0 }
+    return { ran: ranBefore, deadlines: 0, hops: 0 }
   }
 
-  // Everything left runs, in the end, however far off it is.
+  // Everything left runs, in the end, however far off it is: the time of day reads as a time, and goes on as the count does.
+  turn('the time of day reads as a time', () => { setWall(wall, false) })
+  check()
   let hops = 0
   for (;;) {
     if (stopped !== undefined) {
@@ -180,19 +251,26 @@ const run = (seed: number, steps: number): { ran: number; hops: number } => {
     if (!at.timers.length) break
     hops++
     holds(hops < 10_000, 'still waking after 10 000 timers')
-    turn('woke on time', () => { at.wake() })
+    turn('woke on time', () => { setWall(wall + at.timers[0]!.ms, false); at.wake() })
     check()
   }
   holds(waits().length === 0, `${waits().map((thing) => thing.id).join(', ')} never ran`)
   holds(controller.waiting() === 0, `waiting() at end is ${controller.waiting()}`)
-  return { ran: things.filter((thing) => thing.state === 'ran').length, hops }
+  const done = things.filter((thing) => thing.state === 'ran')
+  return { ran: done.length, deadlines: done.filter((thing) => thing.kind === 'deadline').length, hops }
 }
 
 describe('a clock, under runs drawn from a seed', () => {
   it('runs nothing early, twice, out of turn, called off, while suspended, or after close, runs everything in the end, and keeps one timer for what is first', () => {
     let ran = 0
-    for (let seed = 1; seed <= 400; seed++) ran += run(seed, 80).ran
-    // The runs do something: thousands of things ran across them.
+    let deadlines = 0
+    for (let seed = 1; seed <= 400; seed++) {
+      const did = run(seed, 80)
+      ran += did.ran
+      deadlines += did.deadlines
+    }
+    // The runs do something: thousands of things ran across them, and of those, well over a thousand deadlines.
     expect(ran).toBeGreaterThan(4_000)
+    expect(deadlines).toBeGreaterThan(1_000)
   })
 })

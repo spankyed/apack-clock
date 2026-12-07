@@ -2,11 +2,11 @@
 
 **Time as a dependency, not a global.**
 
-JavaScript treats `setTimeout` and `Date.now()` as globals, which makes asynchronous code hard to coordinate, shut
-down cleanly, and test deterministically. `@apackdev/clock` gives the host one controllable clock (`ClockController`)
-and hands subsystems a four-method `Clock` (`now`, `monotonic`, `after`, `sleep`)—with zero dependencies and the same
-shape in production and deterministic tests. The surface is intentionally small; additions require a real caller that
-cannot be served without them.
+JavaScript treats `setTimeout` and `Date.now()` as globals, which makes asynchronous code hard to coordinate, shut down
+cleanly, and test deterministically. `@apackdev/clock` gives the host one controllable clock (`ClockController`) and
+hands subsystems a five-method `Clock` (`now`, `monotonic`, `after`, `until`, `sleep`)—with zero dependencies and the
+same shape in production and deterministic tests. The surface is intentionally small; additions require a real caller
+that cannot be served without them.
 
 ```ts
 import { ClockController, type Clock } from '@apackdev/clock'
@@ -36,9 +36,10 @@ first, second
 ## Wiring the host
 
 The host constructs one `ClockController`, hands `controller.clock` to subsystems, wires OS sleep notifications if it
-receives them, and closes the controller on shutdown. Shut down subsystems before calling `controller.close()`
-(calling `close()` or a previously returned cancel function more than once is a no-op). Every controller method is
-bound, so it can be passed directly as a listener:
+receives them, and closes the controller on shutdown. The sleep notifications are what run an `until` whose time passed
+in the night as the machine wakes, where its timer would otherwise run as late as the machine slept. Shut down
+subsystems before calling `controller.close()` (calling `close()` or a previously returned cancel function more than
+once is a no-op). Every controller method is bound, so it can be passed directly as a listener:
 
 ```ts
 const controller = new ClockController()
@@ -63,9 +64,11 @@ await done
 testClock.close()
 ```
 
-For concurrency interleaving proofs, `Clock` also has the same shape that [`@apackdev/link`](https://github.com/spankyed/apack-link) accepts (`after`) and that
-[`@apackdev/orderings`](https://github.com/spankyed/apack-orderings) provides on a schedule (`now`, `monotonic`, `after`, `sleep`),
-so code written against `Clock` runs unchanged under deterministic schedules (`await run(schedule.clock)`).
+For concurrency interleaving proofs, `Clock` has what [`@apackdev/link`](https://github.com/spankyed/apack-link)
+accepts (`after`) and what [`@apackdev/orderings`](https://github.com/spankyed/apack-orderings) provides on a schedule
+(`now`, `monotonic`, `after`, `sleep`), so code written against those four
+(`Pick<Clock, 'now' | 'monotonic' | 'after' | 'sleep'>`) runs unchanged under deterministic schedules
+(`await run(schedule.clock)`). A schedule has no time of day to set, and no `until`.
 
 ## API
 
@@ -77,6 +80,7 @@ expected is a compile error, so host controls cannot leak to consumers by mistak
 | | |
 |---|---|
 | `clock.after(ms, run)` | Runs `run` once when `ms` have passed, unless what it returns is called first |
+| `clock.until(time, run)` | Runs `run` once when the time of day reaches `time` (milliseconds since 1970), unless what it returns is called first: once `now()` says `time` or later, and at once where it does already. Held to the time of day and not to `monotonic()`, so setting the time of day moves it and a suspended span does not hold it back |
 | `clock.sleep(ms, options?)` | Resolves when `ms` have passed; accepts `{ signal?: AbortSignal }` |
 | `clock.monotonic()` | Monotonic time in milliseconds from an arbitrary origin, never decreasing and excluding suspended spans. Subtract two readings (`clock.monotonic() - start`) to measure elapsed durations on the same timeline as `after` / `sleep` |
 | `clock.now()` | The time of day in milliseconds since 1970, never earlier than what this clock last said. Note: `now()` is wall time (`Date.now()`), not monotonic time, so `now() + ms` is **not** when `after(ms)` fires; use `monotonic()` rather than subtracting `now()` readings to measure elapsed durations |
@@ -86,9 +90,9 @@ expected is a compile error, so host controls cannot leak to consumers by mistak
 | | |
 |---|---|
 | `new ClockController(sources?)` | Creates a controller on the real sources, or on custom `ClockSources` |
-| `controller.clock` | Frozen `Clock` exposing only `now`, `monotonic`, `after`, and `sleep` |
-| `controller.waiting()` | Count of entries currently waiting to run |
-| `controller.suspend()` / `resume()` | Suspends and resumes counting; time elapsed while suspended is not counted against what waits |
+| `controller.clock` | Frozen `Clock` exposing only `now`, `monotonic`, `after`, `until`, and `sleep` |
+| `controller.waiting()` | Count of entries currently waiting to run, `after` and `until` together |
+| `controller.suspend()` / `resume()` | Suspends and resumes counting; nothing runs while suspended, time elapsed while suspended is not counted against what `after` waits for, and an `until` whose time passed meanwhile runs on `resume()` |
 | `controller.close()` | Calls off everything waiting, clears any timer, rejects pending sleeps, and refuses later asks |
 
 ### Testing driver (`@apackdev/clock/testing`)
@@ -98,24 +102,26 @@ expected is a compile error, so host controls cannot leak to consumers by mistak
 | `new TestClock(options?)` | Wraps `ClockController` on virtual `ClockSources` (`{ wall?: number \| Date; maxSteps?: number }`) |
 | `testClock.clock` | Frozen `Clock` to pass to code under test |
 | `testClock.elapsed()` | Total virtual monotonic time elapsed in milliseconds (starts at `0`, independent of `setWall()`; unlike `clock.monotonic()`, includes time advanced while suspended) |
-| `testClock.advance(ms)` | Advances both virtual monotonic and wall time by finite `ms >= 0` event-by-event (including fractional and multi-decade waits), flushing microtasks after each callback |
+| `testClock.advance(ms)` | Advances both virtual monotonic and wall time by finite `ms >= 0` event-by-event (including fractional and multi-decade waits, and each `until` as the wall time reaches it), flushing microtasks after each callback |
 | `testClock.next()` | Runs the next due callback (advancing virtual monotonic and wall time to its deadline and skipping cancelled turns transparently) and flushes microtasks; returns `false` when idle, suspended, or closed |
 | `testClock.drain()` | Runs all runnable callbacks in order (advancing virtual monotonic and wall time across each deadline, bounded by `maxSteps`), flushing microtasks after each |
-| `testClock.setWall(wall)` | Jumps virtual wall time (`number` or `Date`, forward, backward, or non-finite) without moving monotonic time |
+| `testClock.setWall(wall)` | Jumps virtual wall time (`number` or `Date`, forward, backward, or non-finite) without moving monotonic time. An `until` it is set past runs on the next `advance`, `next`, or `drain`, with no time passing |
 | `testClock.waiting()` / `suspend()` / `resume()` / `close()` | Host lifecycle controls forwarded to the underlying `ClockController` |
 
 Notes on `TestClock` semantics:
 - **Scope of isolation:** `TestClock` controls code wired to `Clock`, not the wider JS environment — unrelated I/O or raw global `setTimeout` callbacks may still run while awaiting the `MessageChannel` microtask barrier.
 - **Exact deadlines:** `TestClock` jumps directly to each entry's exact deadline (including fractional waits and multi-decade durations in `O(1)`), whereas real runtimes wake at OS timer resolution (`>= Math.ceil(left)`).
 - **Initial wall time:** `new TestClock({ wall })` rejects a non-finite `wall` (such as an invalid `Date`) with `RangeError`. Calling `setWall()` with a non-finite value before the first `clock.now()` causes `now()` to throw `RangeError` until a finite wall time is set.
+- **Deadlines:** an `until` runs at its exact wall time, in order with the waits around it. While the wall time is non-finite, advancing reaches no time of day: `next()` returns `false` and `drain()` resolves with the `until` still waiting, and waits go on running.
 - **Serial stepping & throws:** `advance`, `next`, and `drain` must be awaited one at a time (concurrent calls reject). If a callback throws, stepping stops at that callback's timestamp and the error rejects the step promise.
 
 ### Errors
 
 - **Non-finite `ms` (`NaN`, `±Infinity`) or overflowing deadline (`monotonic + ms` overflows to `Infinity`):** `after` throws `RangeError`; `sleep` rejects with `RangeError`.
-- **Initially non-finite `wall()`:** `now()` throws `RangeError` if `wall()` has never returned a finite reading yet. Once a finite reading has been seen, later non-finite or backward readings keep what `now()` last said.
+- **Non-finite `time`:** `until` throws `RangeError`. Any finite `time` is taken, past ones included.
+- **Initially non-finite `wall()`:** `now()` and `until` throw `RangeError` if `wall()` has never returned a finite reading yet. Once a finite reading has been seen, later non-finite or backward readings keep what `now()` last said, and an `until` waits by that.
 - **Aborted `signal`:** `sleep` cancels its wait and rejects with `signal.reason`. (If an earlier listener on `signal` suppresses the abort event via `stopImmediatePropagation()`, `sleep` rejects with `signal.reason` when it would have resolved instead of resolving.)
-- **Closed clock:** `after` throws and `sleep` rejects with `ClockClosedError`. Match it by name
+- **Closed clock:** `after` and `until` throw and `sleep` rejects with `ClockClosedError`. Match it by name
   (`error instanceof Error && error.name === 'ClockClosedError'`) rather than `instanceof`, so cross-realm or duplicate
   package loads still match.
 
@@ -133,15 +139,25 @@ relies on these four contracts:
 
 - **Nothing runs early (to IEEE-754 double precision).** Duration is measured on `monotonic`, and what is due is checked again on every wake; an early
   timer runs nothing, and sub-millisecond remainders round up so OS jitter never spins at `0 ms`. (Standard float64 addition `monotonic() + ms` applies; positive delays smaller than half a ULP at the current monotonic timestamp round to `0`.)
-- **Setting the time of day moves nothing that waits.** `after` and `monotonic()` never read `wall`.
+  An `until` runs once `now()` says its time or later, which is read again on every wake and never taken from a timer
+  having run.
+- **Setting the time of day moves nothing `after` waits for.** `after` and `monotonic()` never read `wall`.
+- **An `until` is held to the time of day.** Set forward past its time, it is due; set back, it waits until the time
+  of day is there again, with one timer for as long as that is. It is due by what `now()` says, so a time at or before
+  what `now()` last said runs at once, however far back the time of day was set since.
+- **A suspended span does not hold an `until` back.** Nothing runs while suspended, and an `until` whose time passed
+  meanwhile is due on `resume()`; what `after` waits for counts none of the span.
 - **`monotonic()` never goes back and excludes suspended spans.** Measuring `clock.monotonic() - start` matches `after()` and `sleep()` across `suspend()`/`resume()` and `close()`.
 - **What `now()` says never goes back.** If `wall` moves backward or reads non-finite, `now()` keeps its last reading
   until `wall` passes it.
-- **At most one underlying timer**, for what is due first, and none once nothing waits, while suspended, or once closed.
-- **Any finite wait works.** Waits longer than `MAX_TIMER_MS` (2 147 483 647 ms, about 24.8 days) wake in steps and
-  run when due. Negative finite waits are treated as `0`.
-- **Each callback gets a turn of its own**, and nothing runs inline: `after(0, run)` runs on a later turn. Of two due
-  at the same moment, the one asked first runs first.
+- **At most one underlying timer**, for what is due first of everything `after` and `until` wait for, and none once
+  nothing waits, while suspended, or once closed.
+- **Any finite wait works, and any finite time.** Waits longer than `MAX_TIMER_MS` (2 147 483 647 ms, about 24.8 days)
+  wake in steps and run when due. Negative finite waits are treated as `0`, and a time already reached is due at once.
+- **Each callback gets a turn of its own**, and nothing runs inline: `after(0, run)` and an `until` for a time already
+  reached run on a later turn. Of two due at the same moment, the one asked first runs first. Of an `after` and an
+  `until` both due, the one that has been due longer runs first, each measured on its own clock, and of two due as
+  long, the one asked first.
 - **Woken late, everything due runs**, in order, one turn each, and what is not yet due keeps waiting.
 - **What a callback throws is its own.** The error propagates to whatever woke the clock, and remaining waits still run.
 - **Zero runtime dependencies.** Runs in Node, Chromium, Firefox, WebKit, and dedicated Web Workers from one source.
@@ -154,19 +170,29 @@ relies on these four contracts:
   and WebKit.
 - **Bounded exhaustive exploration:** [tests/proof.spec.ts](tests/proof.spec.ts) drives `ClockController` directly
   through every reachable state within finite bounds — up to 3 waits across scheduling, cancelling, suspend/resume,
-  early/late/stale wakeups, and close, and up to 2 waits across multi-step waits and re-entrant callbacks — checking
-  safety at every state and verifying that every non-closed state drains to completion.
-- **Randomized traces with checked sources:** [tests/model.spec.ts](tests/model.spec.ts) runs 400 seeded traces while
-  [tests/contracts.spec.ts](tests/contracts.spec.ts) checks all four source contracts on every call.
+  early/late/stale wakeups, and close; up to 2 waits across multi-step waits and re-entrant callbacks; up to 3 waits
+  and deadlines together with the time of day set forward, set back, read as no time, and asked for; and up to 2
+  across multi-step and re-entrant deadlines — checking safety at every state and verifying that every non-closed
+  state drains to completion. What the clock has seen of the time of day is watched at the source it reads, so a
+  deadline is held to what the clock could know.
+- **Randomized traces with checked sources:** [tests/model.spec.ts](tests/model.spec.ts) runs 400 seeded traces of
+  waits and deadlines while [tests/contracts.spec.ts](tests/contracts.spec.ts) checks all four source contracts on
+  every call.
 - **Every mutant is caught:** `npm run mutants` mutates `src/` and fails CI if a single mutant survives.
 
 ## What it does not do
 
 - **It does not know the machine slept.** A late timer does not distinguish sleep from throttling, so nothing here
   guesses. Where `monotonic` pauses during sleep, sleep is not counted; where `monotonic` ticks through sleep, waits
-  fire on wake just as `setTimeout` does, unless the host calls `suspend()` and `resume()`.
-- **It runs nothing at a time of day.** `after` is for durations. Calendar deadlines that survive restarts and follow
-  wall-clock changes are deferred ([wall-deadlines-and-sleep.md](docs/deferred/wall-deadlines-and-sleep.md)).
+  fire on wake just as `setTimeout` does, unless the host calls `suspend()` and `resume()`. An `until` whose time
+  passed while the machine slept runs when the clock is next woken: on `resume()` where the host calls it, and
+  otherwise when its timer runs, which where timers pause through sleep is as late as the machine slept.
+- **It is not told when the time of day is set.** An `until` the time of day is set past runs when the clock next
+  reads the time of day: on its next wake, on `resume()`, or when anything asks `now()`. Until then its timer has the
+  wait it was set for still to run. Whoever learns that the time of day was set asks the clock the time, and that is
+  all the telling it takes.
+- **It keeps nothing across a restart.** An `until` waits in memory, as everything here does: whoever keeps the time
+  it is for asks for it again when the program starts, and one already passed runs at once.
 - **Hidden browser tabs wake seldom.** Browsers throttle hidden-tab timers (often to once per minute), so waits there
   may run late, and never early.
 

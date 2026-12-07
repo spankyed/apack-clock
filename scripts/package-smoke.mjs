@@ -34,6 +34,12 @@ await tc.advance(10)
 await done
 tc.close()
 if (!woke) throw new Error('@apackdev/clock/testing TestClock failed to wake sleep')
+const tc2 = new testing.TestClock({ wall: 1_000 })
+let reached
+tc2.clock.until(1_025, () => { reached = tc2.clock.now() })
+await tc2.advance(25)
+tc2.close()
+if (reached !== 1_025) throw new Error('@apackdev/clock/testing TestClock ran until() at ' + reached)
 `)
   execFileSync(process.execPath, ['entries.mjs'], { cwd: consumer, stdio: 'inherit' })
   fs.writeFileSync(path.join(consumer, 'consumer.ts'), `
@@ -47,10 +53,12 @@ import {
 } from '@apackdev/clock'
 import { TestClock, type TestClockOptions } from '@apackdev/clock/testing'
 
-const minimal: Clock = { now: () => 0, monotonic: () => 0, after: () => () => {}, sleep: async () => {} }
+const minimal: Clock = { now: () => 0, monotonic: () => 0, after: () => () => {}, until: () => () => {}, sleep: async () => {} }
 const controller = new ClockController()
 const handoff: Clock = controller.clock
 const monoMs: number = handoff.monotonic()
+const callOff: () => void = handoff.until(Date.now() + 1_000, () => {})
+callOff()
 // @ts-expect-error ClockController must not be assignable to Clock.
 const leaked: Clock = controller
 // @ts-expect-error Consumer Clock must not expose host close().
