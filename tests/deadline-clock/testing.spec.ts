@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { MAX_TIMER_MS, type Clock } from '../../src/full-clock.ts'
-import { TestClock } from '../../src/full-clock-testing.ts'
+import { MAX_TIMER_MS, type Clock } from '../../src/deadline-clock.ts'
+import { TestClock } from '../../src/deadline-clock-testing.ts'
 
 /** Deterministic Mulberry32 PRNG for seeded randomized traces. */
 const prng = (seed: number): (() => number) => {

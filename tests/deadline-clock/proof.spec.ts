@@ -12,7 +12,7 @@
 //   - Liveness: every reachable non-closed state drains to quiescence in finite steps with every waiting callback
 //     executed in exact (due, seq) order.
 import { describe, expect, it } from 'vitest'
-import { ClockController, ClockClosedError, MAX_TIMER_MS, type ClockSources } from '../../src/full-clock.ts'
+import { ClockController, ClockClosedError, MAX_TIMER_MS, type ClockSources } from '../../src/deadline-clock.ts'
 import { world } from './support/world.ts'
 
 type Effect = 'none' | 'ask0' | 'until0' | 'now' | 'cancelNext' | 'suspend' | 'close' | 'throw'

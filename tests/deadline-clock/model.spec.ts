@@ -8,7 +8,7 @@
 // what the clock itself could know. The spec asks the clock the time only as one of the things done, so the time of
 // day is often set with the clock not having looked, and a deadline is asked for with nothing having looked first.
 import { describe, expect, it } from 'vitest'
-import { ClockController, ClockClosedError, MAX_TIMER_MS, type ClockSources } from '../../src/full-clock.ts'
+import { ClockController, ClockClosedError, MAX_TIMER_MS, type ClockSources } from '../../src/deadline-clock.ts'
 import { world } from './support/world.ts'
 
 /** Numbers drawn from a seed: the same seed, the same draws. */

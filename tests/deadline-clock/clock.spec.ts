@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { ClockController, ClockClosedError, MAX_TIMER_MS, type Clock } from '../../src/full-clock.ts'
+import { ClockController, ClockClosedError, MAX_TIMER_MS, type Clock } from '../../src/deadline-clock.ts'
 import { world } from './support/world.ts'
 
 /** A clock controller in a world, its consumer clock, and what ran, in the order it ran. */

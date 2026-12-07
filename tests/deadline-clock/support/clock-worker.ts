@@ -1,6 +1,6 @@
 // Runs inside a real browser DedicatedWorkerGlobalScope (no window, no document, no setImmediate).
-import { ClockController } from '../../../src/full-clock.ts'
-import { TestClock } from '../../../src/full-clock-testing.ts'
+import { ClockController } from '../../../src/deadline-clock.ts'
+import { TestClock } from '../../../src/deadline-clock-testing.ts'
 
 const workerScope = globalThis as unknown as {
   readonly window?: unknown
