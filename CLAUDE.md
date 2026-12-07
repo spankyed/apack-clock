@@ -5,11 +5,12 @@ public contract; this file holds internal design details, vocabulary, and contri
 
 ## Layout
 
-- `src/clock.ts` implements `ClockController` (`clock`, `waiting()`, `suspend()`, `resume()`, `close()`), the three
+- `src/clock.ts` implements `ClockController` (`clock`, `waiting()`, `suspend()`, `resume()`, `close()`), the two
   indexed binary min-heaps of what waits (`O(log n)` insert, pop, and remove-on-cancel with no dead entries left
-  behind): the waits (`after`), the deadlines whose time has not come (`until`), and the deadlines whose time has
-  come, in the order it came. Beside them, the one armed timer for whichever is due first, and the real sources it
-  reads unless given others. `src/index.ts` re-exports only the public `@apackdev/clock` contract.
+  behind): `heap` (waits and deadlines whose time has come, under one strict `(due, order)` total order on active
+  `monotonic()`) and `deadlines` (future `until` entries whose time has not come, ordered on wall time). Beside them,
+  the one armed timer for whichever is due first, and the real sources it reads unless given others. `src/index.ts`
+  re-exports only the public `@apackdev/clock` contract.
 - `src/testing.ts` is the deterministic testing driver (`@apackdev/clock/testing`): `TestClock`, wrapping
   `ClockController` via `ClockSources` (plus package-internal `clockInternals` for exact `O(1)` jumps to the next wait
   or deadline and `maxSteps` dispatch counting) with `O(1)` driver state, async
@@ -46,50 +47,55 @@ public contract; this file holds internal design details, vocabulary, and contri
   (`heap.length > 0 && wait <= deadline ? heap : deadlines`, so a deadline further off than a number holds is still
   the deadlines'). A wait and a deadline never set a timer for each other's sake while the other is due first. No
   timer is set while a deadline whose time has come waits: a turn is asked for.
-- **Unified active monotonic timeline (`O(1)` `resume()`):** `after()`, `arm()`, `next()`, and `clock.monotonic()` all
-  use `activeBase + ((suspended ?? from.monotonic()) - resumeAnchor)`, and a wait's `due` never changes, so
-  `resume()` never walks or re-heapifies the heap and `clock.monotonic() >= entry.due` holds with zero float drift.
+- **Unified active monotonic timeline (`O(1)` active-time accounting; `O(k log n)` deadline promotion):** `after()`,
+  `arm()`, `next()`, and `clock.monotonic()` all use `activeBase + ((suspended ?? from.monotonic()) - resumeAnchor)`,
+  so duration waits' `due` values never change and `resume()` never re-heapifies duration waits (`O(1)` when no
+  deadlines crossed). When `look()` discovers `k` newly eligible deadlines (inside `now()`, `until()`, `suspend()`,
+  `resume()`, or a wake), it eagerly promotes all `k` from `deadlines` into `heap` in `O(k log n)` synchronous work
+  (`O(log n)` amortized per deadline).
 - **A deadline is due by what `now` says, and its timer is set by what `wall` reads (`deadlineLeft`):** due is
   `entry.due <= said`, the one base `now()` answers from, so a deadline at or before `said` runs at once after the
   time of day is set back. Until it is due, the timer is for `entry.due - wall` where `wall` reads finite: `said`
   stands still while `wall` is behind it, and a timer set by `said` would wake the clock every `entry.due - said` for
   the whole of that with nothing to run. Where `wall` does not read finite there is nothing better than `said`.
-- **Everything due runs in the order it became due (`look`, `reached`, `clear`, `dueFirst`):** a wait became due at
-  its `due`. A deadline became due when the time of day reached its time, and `look` places that on `monotonic()`
-  once, as it sees it: as long before the look as `said` is past the time, and no earlier than `clear`, the look
-  before, when the deadline was not yet due. The deadline moves to `reached` then, which is in the order the times
-  came (`order`), and its `due` is that moment from there on. `next` runs the first wait or the first of `reached`,
-  whichever became due first, and the one asked first where that was the same moment (`seq`, one count for all three
-  heaps).
+- **Single strict total order across all active entries (`heap`, `look`, `clear`):** every entry carries a unique
+  current scheduling `order` from `nextSeq`, and `heap` orders both waits and promoted deadlines by `before` =
+  `(due, order)`. Invariants:
+  1. Every active entry in `heap` has one fixed total key `(due, order)`.
+  2. All dispatch decisions use that single key — no cross-queue comparator.
+  3. Heap keys change only during controlled removal from `deadlines` and insertion (`siftUp`) into `heap`.
+  4. Strictly later projections (`at - (said - time) > clear`) retain their registration `order` for ordinary FIFO ties.
+  5. Observation-boundary promotions (`at - (said - time) <= clear`) receive fresh `order = nextSeq++` in `(wallTarget,
+     order)` order, placing them behind entries already assigned `clear`.
+  6. New immediate `until(time <= said)` registrations receive a fresh `order` at `due = clear`, giving the same
+     immediate queue placement as `after(0)`.
 - **When a deadline became due is fixed once, and never worked out again:** worked out at each turn, how long it has
   been due grows as `said` does and stands still while `said` does, so what is asked later can run ahead of what was
   due before it, for as long as it keeps being asked. Fixed, everything asked later is due later or at the same moment
-  with a higher `seq`, and nothing can be held back by what comes after it.
-- **A deadline asked for a time already come is due from `clear`,** the look `until` has just taken: behind
-  everything already due and ahead of everything asked after it, as a wait for no time is. It joins `reached` at the
-  end, as every deadline does, so `reached` stays in order without a sift.
-- **`suspend()` looks where a deadline waits:** one whose time comes while suspended became due no earlier than
-  counting was suspended, so a wait that was due before then runs first.
+  with a higher `order`, and nothing can be held back by what comes after it.
+- **`suspend()` looks where a deadline waits:** one whose time comes while suspended is bounded by the observation
+  boundary at `suspend()`, so a wait already due before or at `suspend()` runs first (even at the same monotonic timestamp).
 - **`now()` and `until()` see to the timer the same way, once the clock has looked (`seeToDeadlines`,
   `SET_AFTER_MS`):** the clock is not told when the time of day is set, so where it looks is where it finds out. It
-  asks for a turn where a deadline's time has come, sets the timer again where the one set (`armedLeft`) would wake
-  `SET_AFTER_MS` or more after the first deadline is due by `wall`, or where that deadline is a new first and due
-  sooner than the timer wakes, and touches no timer otherwise: with the time of day never set, a timer set by it
-  wakes less than that after, so asking the time sets none. `until()` looks, puts its entry in, and sees to the timer
-  once, so it never sets a timer only to set another.
+  asks for a turn where a deadline's time has come (`dueNow`), sets the timer again where the one set (`armedLeft`)
+  would wake `SET_AFTER_MS` or more after the first deadline is due by `wall`, or where that deadline is a new first
+  and due sooner than the timer wakes, and touches no timer otherwise: with the time of day never set, a timer set by
+  it wakes less than that after, so asking the time sets none. `until()` looks, puts its entry in, and sees to the
+  timer once, so it never sets a timer only to set another.
 - **Each source is read at most once in one operation:** `after`, `until`, `now`, a wake (`next`), calling one off,
   `suspend()`, and `resume()` each read `monotonic` once at most and `wall` once at most, and hand the readings on
   (`arm(rawMono, rawWall)`), so one operation sees one moment. `wall` is read only by a `look`, or by `now()` with no
   deadline waiting: `after` and a wake read it only while a deadline waits for its time. A `look` is handed the
   reading of `monotonic` taken before it reads `wall`, so the moment it keeps as `clear` is no later than the time of
   day it read. `now()` reads `monotonic` only while a deadline waits for its time.
-- **The testing driver tracks one elapsed offset (`since`) from a paired `(monoBase, wallBase)` anchor:** both
-  `monotonic()` (`monoBase + since`) and `wall()` (`wallBase + since`) are computed from the same anchor reset on
-  `setWall()`, so wall time never loses precision or drifts from `elapsed()` even at coarse monotonic origins
-  (`2 ** 53`, `2 ** 60`). Re-anchoring on a deadline step happens only when `wallAt(wake.at)` rounds off
-  `wake.deadline`, and `advance(ms)` scopes `limit` and `asked` strictly inside `guard()`. A deadline whose time has
-  come is what `nextDue` answers for, due already, so the driver steps to it with no time passing and `maxSteps`
-  counts one that keeps asking for another.
+- **The testing driver maintains scheduling-independent virtual time (`monoBase`, `since`, `wallBase`, `wallOrigin`):**
+  `monotonic()` is `monoBase + since` and `wall()` is `wallBase + (since - wallOrigin)`. Wall anchors change **only**
+  on explicit `setWall()` calls — never on scheduling or dispatch — so registering no-op deadlines cannot drift wall
+  time or alter unrelated callbacks. `setWall()` outside `advance()` resets `monoBase` and `since = 0` for full
+  precision at coarse monotonic origins (`2 ** 53`, `2 ** 60`), while mid-advance `setWall()` updates only
+  `(wallBase, wallOrigin)`, leaving `monoBase` and `limit` invariant. In `nextWake()`, both waits
+  (`activeAt(limit) >= due`) and deadlines (`wallAt(limit) >= deadline`) honor their authoritative forward due
+  predicate at `limit`.
 
 ## Glossary (one voice)
 

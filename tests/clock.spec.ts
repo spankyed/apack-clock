@@ -744,17 +744,71 @@ describe('a wait and a deadline together', () => {
     expect(ran).toEqual(['w', 'd'])
   })
 
-  it('runs deadlines in the order of their times, whichever was asked first, and the first of them against the first wait', () => {
+  it('runs clamped deadlines in target-time order behind entries already due at the last look, preserving survivor order on cancel', () => {
+    const run = (cancelAB: 'none' | 'beforeLook' | 'afterLook'): string[] => {
+      const { at, ran, clock, note } = made()
+      clock.until(1_000_000 + 3 * 3_600_000, note('c'))
+      clock.after(0, note('w'))
+      const offB1 = clock.until(1_000_000 + 2 * 3_600_000, note('b1'))
+      const offB2 = clock.until(1_000_000 + 2 * 3_600_000, note('b2'))
+      const offA = clock.until(1_000_000 + 3_600_000, note('a'))
+      // Set past all four with the clock not having looked since: each clamps to `clear` in target-time, then registration order.
+      at.wall += 4 * 3_600_000
+      if (cancelAB === 'beforeLook') { offA(); offB1(); offB2() }
+      if (cancelAB === 'afterLook') { clock.now(); offA(); offB1(); offB2() }
+      at.settle()
+      return ran
+    }
+    expect(run('none')).toEqual(['w', 'a', 'b1', 'b2', 'c'])
+    // Cancelling `a`, `b1`, and `b2` must not reverse the relative order of surviving `w` and `c` (cancellation invariance).
+    expect(run('beforeLook')).toEqual(['w', 'c'])
+    expect(run('afterLook')).toEqual(['w', 'c'])
+
+    // Exact `projected === clear` observation boundary: `w` was already due at `clear`, so `d` joins after it.
+    const exact = made()
+    exact.clock.until(1_000_010, exact.note('d'))
+    exact.clock.after(0, exact.note('w'))
+    exact.at.wall = 1_000_010
+    exact.at.settle()
+    expect(exact.ran).toEqual(['w', 'd'])
+  })
+
+  it('orders distinct wall targets that project onto the same representable active timestamp strictly by (due, order)', () => {
+    // At `mono = 2 ** 53` (ULP = 2), both `at - (20 - 10.2)` and `at - (20 - 10.1)` project strictly past `clear`
+    // onto the exact same representable active timestamp `2 ** 53 + 10`, retaining their registration `order` and
+    // maintaining valid heap invariants even though `deadlines` extracts the earlier wall target first.
+    const origin = 2 ** 53
+    expect(origin + 20 - (20 - 10.2)).toBe(origin + 10)
+    expect(origin + 20 - (20 - 10.1)).toBe(origin + 10)
+    const run = (cancelMid: boolean): string[] => {
+      const { at, ran, clock, note } = made()
+      at.mono = origin
+      clock.until(1_000_010.2, note('laterTargetFirstAsked'))
+      const offMid = clock.after(10, note('midWait'))
+      clock.until(1_000_010.1, note('earlierTargetLastAsked'))
+      at.mono = origin + 20
+      at.wall = 1_000_020
+      clock.now()
+      if (cancelMid) offMid()
+      at.settle()
+      return ran
+    }
+    expect(run(false)).toEqual(['laterTargetFirstAsked', 'midWait', 'earlierTargetLastAsked'])
+    expect(run(true)).toEqual(['laterTargetFirstAsked', 'earlierTargetLastAsked'])
+  })
+
+  it('schedules a turn when until() promotes a newly-due deadline even if the armed timer covers the newly added future deadline', () => {
     const { at, ran, clock, note } = made()
-    clock.until(1_000_000 + 3 * 3_600_000, note('c'))
-    clock.after(0, note('w'))
-    clock.until(1_000_000 + 2 * 3_600_000, note('b'))
-    clock.until(1_000_000 + 3_600_000, note('a'))
-    // Set past all three with the clock not having looked since: each became due as early as it can have.
-    at.wall += 4 * 3_600_000
-    at.settle()
-    // The wait and the first deadline became due at the same moment, and the wait was asked first of those two.
-    expect(ran).toEqual(['w', 'a', 'b', 'c'])
+    clock.until(1_000_010, note('due'))
+    expect(at.timers.map((timer) => timer.ms)).toEqual([10])
+    at.wall = 1_000_020
+    // New future deadline is 30 ms away (covered by the existing 10 ms timer), yet the look promoted `due`.
+    clock.until(1_000_050, note('later'))
+    expect(at.turns).toBe(1)
+    expect(at.timers).toEqual([])
+    at.turn()
+    expect(ran).toEqual(['due'])
+    expect(at.timers.map((timer) => timer.ms)).toEqual([30])
   })
 
   it('sets no timer for what is asked behind the first of its kind, though it is due sooner than the timer was set for', () => {
@@ -808,7 +862,8 @@ describe('a wait and a deadline together', () => {
     elapsed.clock.until(elapsed.at.wall + 9, elapsed.note('sooner'))
     expect(elapsed.at.set).toEqual([100, 9])
 
-    // Once the armed timer is already overdue (remaining <= 0), asking for something due now still schedules a turn.
+    // Once the armed timer is already overdue (remaining <= 0), asking for something due now still schedules a turn,
+    // including a positive sub-ULP wait whose monotonic deadline rounds to `clock.monotonic()`.
     const overdue = made()
     overdue.clock.until(1_000_010, overdue.note('d'))
     overdue.at.mono = 20
@@ -817,6 +872,17 @@ describe('a wait and a deadline together', () => {
     expect(overdue.at.turns).toBe(1)
     overdue.at.settle()
     expect(overdue.ran).toEqual(['now'])
+
+    const subUlp = made()
+    subUlp.at.mono = 1_000
+    subUlp.clock.until(1_000_010, subUlp.note('d'))
+    subUlp.at.mono = 1_020
+    expect(1_020 + 5e-14).toBe(1_020)
+    subUlp.clock.after(5e-14, subUlp.note('sub'))
+    expect(subUlp.at.timers).toEqual([])
+    expect(subUlp.at.turns).toBe(1)
+    subUlp.at.settle()
+    expect(subUlp.ran).toEqual(['sub'])
   })
 
   it('sets the timer again, as something is called off, only where it was what the timer was set for', () => {
@@ -1329,7 +1395,8 @@ describe('a deadline and suspending the count', () => {
     at.settle()
     expect(ran).toEqual(['w', 'd'])
 
-    // One asked for a time already come while suspended is due before one whose time comes later in the span.
+    // One asked for a time already come while suspended is due before one whose time comes later in the span,
+    // and `after(0)` behaves identically — both before and during suspension, even at the same monotonic timestamp.
     const second = made()
     second.clock.until(1_000_010, second.note('d'))
     second.controller.suspend()
@@ -1339,6 +1406,42 @@ describe('a deadline and suspending the count', () => {
     second.controller.resume()
     second.at.settle()
     expect(second.ran).toEqual(['past', 'd'])
+
+    const third = made()
+    third.clock.until(1_000_010, third.note('d'))
+    third.controller.suspend()
+    third.clock.after(0, third.note('w'))
+    third.at.mono = 100
+    third.at.wall = 1_000_100
+    third.controller.resume()
+    third.at.settle()
+    expect(third.ran).toEqual(['w', 'd'])
+
+    const sameMono = made()
+    sameMono.clock.until(1_000_010, sameMono.note('d'))
+    sameMono.at.mono = 5
+    sameMono.at.wall = 1_000_005
+    sameMono.clock.after(0, sameMono.note('w'))
+    sameMono.controller.suspend()
+    sameMono.at.mono = 100
+    sameMono.at.wall = 1_000_100
+    sameMono.controller.resume()
+    sameMono.at.settle()
+    expect(sameMono.ran).toEqual(['w', 'd'])
+
+    // `suspend()` takes a look when deadlines wait, so a deadline whose time comes while suspended cannot land earlier
+    // than `suspend()` and overtake a wait that was already overdue before `suspend()`.
+    const overdueBeforeSuspend = made()
+    overdueBeforeSuspend.clock.until(1_000_000 + 3_600_000, overdueBeforeSuspend.note('d'))
+    overdueBeforeSuspend.clock.after(8, overdueBeforeSuspend.note('w'))
+    overdueBeforeSuspend.at.mono = 10
+    overdueBeforeSuspend.at.wall = 1_000_010
+    overdueBeforeSuspend.controller.suspend()
+    overdueBeforeSuspend.at.mono += 7_200_000
+    overdueBeforeSuspend.at.wall += 7_200_000
+    overdueBeforeSuspend.controller.resume()
+    overdueBeforeSuspend.at.settle()
+    expect(overdueBeforeSuspend.ran).toEqual(['w', 'd'])
   })
 
   it('sets its timer on resume by the time of day as it is then', () => {

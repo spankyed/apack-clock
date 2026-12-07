@@ -112,8 +112,8 @@ Notes on `TestClock` semantics:
 - **Scope of isolation:** `TestClock` controls code wired to `Clock`, not the wider JS environment — unrelated I/O or raw global `setTimeout` callbacks may still run while awaiting the `MessageChannel` microtask barrier.
 - **Exact deadlines:** `TestClock` jumps directly to each entry's exact deadline (including fractional waits and multi-decade durations in `O(1)`), whereas real runtimes wake at OS timer resolution (`>= Math.ceil(left)`).
 - **Initial wall time:** `new TestClock({ wall })` rejects a non-finite `wall` (such as an invalid `Date`) with `RangeError`. Calling `setWall()` with a non-finite value before the first `clock.now()` causes `now()` to throw `RangeError` until a finite wall time is set.
-- **Wall time:** the wall time is what it was last set to and what has passed since, worked out afresh at each reading and never summed step by step, so it keeps to `elapsed()` however small the steps. `advance(ms)` reaches every `until` up to what `now() + ms` comes to as it begins, so `until(now() + ms)` has run once `advance(ms)` resolves, even where that sum rounds to a little past what the wall time reads by then.
-- **Deadlines:** an `until` runs at the first moment the wall time reads its time, with the wall time exactly that, in order with the waits around it. While the wall time is non-finite, advancing reaches no time of day: an `until` not yet due stays waiting (`next()` returns `false` and `drain()` resolves with it there), and waits go on running. One already due by what `now()` last said runs all the same, and counts against `maxSteps` where it keeps asking for another.
+- **Wall time:** virtual time follows explicit advancement and `setWall()` calls only — registering or dispatching no-op work never alters the simulated monotonic or wall trajectory. Wall time is computed from `(wallBase, wallOrigin)` and elapsed offset without summing step by step, so it stays aligned with `elapsed()` across small steps, and mid-advance `setWall()` calls leave `elapsed()` endpoints invariant. `advance(ms)` honors the authoritative forward due predicate for both duration waits (`monotonic() >= due`) and deadlines (`now() >= time`): every entry whose due predicate is reached runs, while a target beyond the resulting wall reading (e.g. when `(wall + a) + b` rounds past `wall + (a + b)`) stays pending until `next()` or further advancement reaches it.
+- **Deadlines:** an `until` runs at the first moment the virtual wall time reads its target or later (exact equality is not always attainable under float64 rounding), in order with the waits around it. While the wall time is non-finite, advancing reaches no time of day: an `until` not yet due stays waiting (`next()` returns `false` and `drain()` resolves with it there), and waits go on running. One already due by what `now()` last said runs all the same, and counts against `maxSteps` where it keeps asking for another.
 - **Serial stepping & throws:** `advance`, `next`, and `drain` must be awaited one at a time (concurrent calls reject). If a callback throws, stepping stops at that callback's timestamp and the error rejects the step promise.
 
 ### Errors
@@ -159,18 +159,25 @@ relies on these four contracts:
   wake in steps and run when due. Negative finite waits are treated as `0`, and a time already reached is due at once.
 - **Each callback gets a turn of its own**, and nothing runs inline: `after(0, run)` and an `until` for a time already
   reached run on a later turn.
-- **Everything due runs in the order it became due**, `after` and `until` alike, and of two that became due at the
-  same moment, the one asked first runs first. An `after` became due when its wait was over. An `until` became due
-  when the time of day reached its time, or as it was asked for where the time of day already had.
-- **An `until` for a time already reached takes its place as `after(0)` would:** behind everything due before it was
-  asked for, ahead of everything asked after it. `until(now(), a)` then `after(0, b)` runs `a` first, and one that
-  keeps asking for a time long past holds back nothing that is due.
-- **When an `until` became due is worked out as the clock reads the time of day**, from how far past its time that
-  reads: woken late, an `until` and an `after` run in the order their moments came. Where the time of day was set
-  forward past it, or went on through a suspended span, that is further past than the clock has counted, and the
-  `until` became due no earlier than the clock last read the time of day, which it does on `suspend()`. Several set
-  past at once run in the order of their times. It is as fine as the time of day reads, which on the real sources is
-  whole milliseconds: an `until` and an `after` whose moments are closer than that may run either way round.
+- **Eligibility and deterministic total-order arbitration:** a wait is eligible once active `monotonic()` reaches its
+  `due`; a deadline is eligible once observed `now()` reaches its `time`. Duration waits and reached wall deadlines
+  share one active-time priority queue under a single strict total order `(due, order)`, where each entry has a fixed
+  active-time `due` and a unique scheduling `order`. Once entries are in that queue, cancelling an unrelated entry
+  removes it without changing the relative order of surviving entries:
+  - A wait uses its active-time `due` and its registration `order`.
+  - An `until` whose target is already reached when requested receives the same immediate placement as `after(0)` —
+    `due` at the current look's active time and a fresh `order` behind entries already due and ahead of later asks —
+    so repeated `until(past)` calls never starve existing work. (Unlike `after(0)`, `until()` also observes `wall` and
+    may promote other waiting deadlines during that look.)
+  - When a future `until` becomes eligible at an observation, it receives a fixed active-time position derived from
+    that observation: `at - (now - time)`, bounded below by the preceding observation boundary `clear` (including the
+    look taken on `suspend()`). If projected strictly after `clear`, it retains its registration `order` so
+    exact-moment ties with waits run in registration order. If the projection reaches or crosses the observation
+    boundary (`<= clear`, e.g. across a wall jump, suspension, sampling coarseness, or rounding), it is placed at
+    `clear` with a fresh `order` — behind entries already assigned `clear`, and ordered among deadlines admitted there
+    together by wall target then registration `order`. (Because a boundary-admitted deadline is placed at `clear`, it
+    may still precede a wait whose `due` lies strictly between `clear` and `at`.) This ordering is determined by
+    observed clock samples; it does not recover the exact history of unobserved wall-clock changes.
 - **Woken late, everything due runs**, in order, one turn each, and what is not yet due keeps waiting.
 - **What a callback throws is its own.** The error propagates to whatever woke the clock, and remaining waits still run.
 - **Zero runtime dependencies.** Runs in Node, Chromium, Firefox, WebKit, and dedicated Web Workers from one source.

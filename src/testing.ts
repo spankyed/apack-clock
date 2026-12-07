@@ -49,8 +49,9 @@ export class TestClock {
   /**
    * Advances both virtual monotonic and wall time by finite non-negative `ms`, jumping event-by-event across due
    * callbacks (including fractional and multi-decade waits, and deadlines the wall time reaches on the way) and
-   * flushing microtasks after every callback. Once it resolves, no deadline the wall time has reached is left waiting,
-   * and none for a time up to what the wall time read as it began and `ms` (`until(now() + ms)` has run).
+   * flushing microtasks after every callback. Virtual time progression is independent of scheduled work: every wait
+   * whose active monotonic `due` is reached and every deadline whose target is reached by the virtual wall time runs,
+   * while a target beyond the resulting wall reading remains pending.
    * Throws `RangeError` if `ms` is invalid, `elapsed() + ms` overflows, or `maxSteps` is exceeded.
    * If a callback throws, advancement stops at that callback's timestamp and the error rejects this promise.
    */
@@ -79,35 +80,36 @@ export class TestClock {
       throw new RangeError(`TestClock expects maxSteps to be a positive safe integer, and was given ${String(maxSteps)}`)
     }
 
-    /** Virtual monotonic time at the most recent wall anchor (start, `setWall`, or a rounded `advance` deadline). */
+    /** Virtual monotonic time at the current offset origin (reset on `setWall()` outside `advance()`). */
     let monoBase = 0
-    /** Virtual wall time at that anchor. */
+    /** Virtual wall time at `wallOrigin` (changed only on explicit `setWall()`). */
     let wallBase = toWall(options.wall ?? 0)
     if (!Number.isFinite(wallBase)) {
       throw new RangeError(`TestClock expects wall to be finite, and was given ${String(wallBase)}`)
     }
-    /** Virtual milliseconds elapsed since that anchor. */
+    /** Offset from `monoBase` at which `wallBase` was anchored; decoupling it keeps `monoBase`/`limit` invariant on mid-advance `setWall()`. */
+    let wallOrigin = 0
+    /** Virtual milliseconds elapsed since `monoBase`. */
     let since = 0
     const monoAt = (offset: number): number => monoBase + offset
-    const wallAt = (offset: number): number => wallBase + offset
+    const wallAt = (offset: number): number => wallBase + (offset - wallOrigin)
     /** Limit on `since` for the step under way (`+Infinity` outside `advance`). */
     let limit = Number.POSITIVE_INFINITY
-    /**
-     * The wall time the `advance` under way was asked to reach: what the wall time read as it began, and how long it
-     * was asked for, added as its caller adds them for `until(now() + ms)`. That sum may round to a little past what
-     * the wall time reads once as long has passed. Not a number outside `advance` or once the wall time is set.
-     */
-    let asked = Number.NaN
     let armed: (() => void) | undefined
     let pendingTurn: (() => void) | undefined
     let stepping = false
     let closed = false
 
-    const reanchor = (newWall: number, atOffset: number): void => {
-      monoBase = monoAt(atOffset)
-      wallBase = newWall
-      limit -= atOffset
-      since = 0
+    const setWallAnchor = (newWall: number, atOffset: number): void => {
+      if (!Number.isFinite(limit)) {
+        monoBase = monoAt(atOffset)
+        wallBase = newWall
+        wallOrigin = 0
+        since = 0
+      } else {
+        wallBase = newWall
+        wallOrigin = atOffset
+      }
     }
 
     let channel: InstanceType<typeof MessageChannel> | undefined
@@ -153,8 +155,10 @@ export class TestClock {
     })
     const internal = clockInternals.get(controller)!
 
+    const activeAt = (offset: number): number => internal.activeBase() + (monoAt(offset) - internal.resumeAnchor())
+
     /**
-     * Offset since the anchor at which a wait due at `due` on the active timeline may run. Not a number where `due`
+     * Offset since `monoBase` at which a wait due at `due` on the active timeline may run. Not a number where `due`
      * is not one. Steps on the raw monotonic axis first so sub-ULP waits after `suspend`/`resume` + `setWall` settle
      * in O(1) iterations rather than stepping a tiny offset across a coarse `monoBase` ULP.
      */
@@ -169,37 +173,35 @@ export class TestClock {
     }
 
     /**
-     * Offset since the anchor at which the wall time reads `deadline` or later: `since` where it does already, and
+     * Offset since `monoBase` at which the wall time reads `deadline` or later: `since` where it does already, and
      * otherwise as far on as the wall time has to go. Not a number where the wall time is not finite, since no
      * advancing reaches a time of day from there, nor where `deadline` is not one.
      */
     const reachSince = (deadline: number): number => {
       if (!Number.isFinite(wallAt(since))) return Number.NaN
-      let offset = Math.max(since, deadline - wallBase)
+      let offset = Math.max(since, wallOrigin + (deadline - wallBase))
       while (wallAt(offset) < deadline) offset = nextUpPositive(offset)
       return offset
     }
 
     /**
-     * Offset since the anchor, no later than `limit` where it can be, at which what waits next may run, and the
-     * deadline reached by then where it is one. Not a number where nothing waits that advancing reaches.
+     * Offset since `monoBase`, no later than `limit` where it can be, at which what waits next may run, or `NaN`
+     * where nothing waits that advancing reaches.
      *
-     * Where no wait waits, or no deadline, its offset is not a number: every comparison with one is false, so it is
-     * never the sooner of two and never within a limit.
-     *
-     * A deadline the clock has seen the time of come is due on the count from then, as a wait is, whatever the wall
-     * time reads now. One it has not is reached when the wall time gets to it, and that is by `limit` wherever the
-     * wall time reads its time by then, or was asked to: a sum of the wall time and what has passed may round up to
-     * it a little before the offset worked out for it, and the sum an `advance` was asked to reach may round to a
-     * little past what the wall time reads at its end.
+     * Both waits and deadlines honor their authoritative forward due predicate at `limit`: if the clock's forward
+     * active-monotonic or wall reading at `limit` already reaches an entry's due value, it runs within the advance
+     * even when inverting the anchor subtraction rounds 1 ULP past `limit`.
      */
-    const nextWake = (): { readonly at: number; readonly deadline?: number | undefined } => {
-      const waitAt = waitSince(internal.nextDue() ?? Number.NaN)
+    const nextWake = (): number => {
+      const due = internal.nextDue() ?? Number.NaN
+      const waitReached = waitSince(due)
+      const waitAt = activeAt(limit) >= due ? Math.min(limit, waitReached) : waitReached
       const deadline = internal.nextDeadline() ?? Number.NaN
       const reached = reachSince(deadline)
-      const byLimit = wallAt(limit) >= deadline || asked >= deadline
-      const deadlineAt = byLimit ? Math.min(limit, reached) : reached
-      return deadlineAt <= waitAt || Number.isNaN(waitAt) ? { at: deadlineAt, deadline } : { at: waitAt }
+      const deadlineAt = wallAt(limit) >= deadline ? Math.min(limit, reached) : reached
+      if (Number.isNaN(waitAt)) return deadlineAt
+      if (Number.isNaN(deadlineAt)) return waitAt
+      return Math.min(waitAt, deadlineAt)
     }
 
     const stepOne = (): boolean => {
@@ -212,25 +214,14 @@ export class TestClock {
       if (armed) {
         // Jump straight to the exact moment in O(1): fractional waits fire at their exact deadline, and extreme
         // durations never stall or spin through intermediate `MAX_TIMER_MS` hops.
-        const wake = nextWake()
-        if (wake.at <= limit) {
-          if (!Number.isFinite(monoAt(wake.at))) {
+        const wakeAt = nextWake()
+        if (wakeAt <= limit) {
+          if (!Number.isFinite(monoAt(wakeAt))) {
             throw new RangeError('TestClock cannot advance to a deadline beyond Number.MAX_VALUE')
           }
           const run = armed
           armed = undefined
-          // Where advancing to a deadline rounds `wallAt(wake.at)` off `wake.deadline` (e.g. `asked` rounded a ULP
-          // ahead of `wallAt(limit)`, or `nextUpPositive` stepped a ULP past `wake.deadline`), re-anchor wall time to
-          // `wake.deadline` so the deadline runs at its exact time and subsequent wall time goes on from it.
-          if (wake.deadline !== undefined) {
-            const atWall = Math.max(wallAt(since), wake.deadline)
-            if (wallAt(wake.at) !== atWall) {
-              reanchor(atWall, wake.at)
-              run()
-              return true
-            }
-          }
-          since = wake.at
+          since = wakeAt
           run()
           return true
         }
@@ -238,7 +229,7 @@ export class TestClock {
       return false
     }
 
-    const hasWorkUpTo = (): boolean => !internal.suspended() && nextWake().at <= limit
+    const hasWorkUpTo = (): boolean => !internal.suspended() && nextWake() <= limit
 
     const guard = async <T>(work: () => Promise<T>): Promise<T> => {
       if (stepping) throw new Error('TestClock is already stepping; await the previous advance, next, or drain call first')
@@ -247,7 +238,6 @@ export class TestClock {
         return await work()
       } finally {
         limit = Number.POSITIVE_INFINITY
-        asked = Number.NaN
         stepping = false
         if (closed) closeChannel()
       }
@@ -287,7 +277,6 @@ export class TestClock {
         throw new RangeError(`TestClock.advance(${String(ms)}) would overflow virtual monotonic time`)
       }
       limit = since + ms
-      asked = wallAt(since) + ms
       await runUntil(`advance(${ms})`)
       since = limit
     })
@@ -304,8 +293,7 @@ export class TestClock {
     })
     this.drain = () => guard(() => runUntil('drain()'))
     this.setWall = (next) => {
-      reanchor(toWall(next), since)
-      asked = Number.NaN
+      setWallAnchor(toWall(next), since)
     }
   }
 }

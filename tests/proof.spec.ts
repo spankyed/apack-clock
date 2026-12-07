@@ -31,6 +31,8 @@ type Action =
   | { readonly kind: 'suspend' }
   | { readonly kind: 'resume'; readonly span: number }
   | { readonly kind: 'wake'; readonly late: number }
+  /** Advances monotonic time partway through an armed timer without firing it, exercising `armedLeft(raw) < armed.ms`. */
+  | { readonly kind: 'tick'; readonly by: number }
   | { readonly kind: 'stale' }
   | { readonly kind: 'turn' }
   | { readonly kind: 'close' }
@@ -43,11 +45,12 @@ interface Thing {
   readonly waitMs: number
   readonly scheduledMono: number
   due: number
+  /** Unique position in the single `(dueAt, order)` strict total order. */
+  order: number
   /** For a deadline, what the clock had seen of the time of day once it was asked for. */
   known?: number
-  /** For a deadline whose time the clock has seen come: the moment on the count it became due, and its place among those. */
+  /** For a deadline whose time the clock has seen come: the moment on the count it became due. */
   since?: number
-  place?: number
   state: 'waits' | 'ran' | 'off'
   off: () => void
 }
@@ -59,6 +62,7 @@ interface ReplayState {
   readonly asked: number
   readonly waitingSlots: readonly number[]
   readonly hasTimer: boolean
+  readonly timerLeft: number
   readonly hasTurn: boolean
   readonly hasStale: boolean
   /** How far the time of day is from what the clock has seen of it: ahead where it has not looked, behind where it was set back. */
@@ -72,26 +76,30 @@ const replay = (actions: readonly Action[]): ReplayState => {
   /** The latest finite time of day the clock has read: what it says the time is, and what a deadline is due by. */
   let seen: number | undefined
   /**
-   * What the clock read of the time of day last, and as it set the timer that is set: what it had read and seen, how
-   * many things had been asked for, and which kind was first, a wait where both were as far off.
+   * What the clock read of the time of day last, and as it set the timer that is set: what it had read and seen,
+   * what `monotonic()` read, how many things had been asked for, and which kind was first, a wait where both were as far off.
    */
   let read = Number.NaN
-  let armed = { read: Number.NaN, seen: undefined as number | undefined, asked: 0, first: 'wait' as Thing['kind'] }
+  let armed = { read: Number.NaN, seen: undefined as number | undefined, mono: 0, asked: 0, first: 'wait' as Thing['kind'] }
   const sources: ClockSources = {
     ...at.sources,
     wall: () => {
       const mono = clock.monotonic()
       read = at.sources.wall()
       if (Number.isFinite(read)) seen = seen === undefined ? read : Math.max(seen, read)
-      // The clock has looked. Every deadline whose time has come by what it has seen became due as long before this
-      // look as the time of day is past its time, and no earlier than the look before, when it was not yet due.
-      // They are due in the order of their times, behind those whose time had come already.
+      // The clock has looked. Every deadline whose time has come by what it has seen gets a fixed active-monotonic
+      // due moment; clamped deadlines receive fresh orders in wall-time order behind entries already due at `looked`.
       const come = waits()
         .filter((thing) => thing.kind === 'deadline' && thing.known !== undefined && thing.since === undefined && thing.due <= seen!)
-        .sort((a, b) => a.due - b.due || a.id - b.id)
+        .sort((a, b) => a.due - b.due || a.order - b.order)
       for (const thing of come) {
-        thing.since = Math.max(looked, mono - (seen! - thing.due))
-        thing.place = places++
+        const projected = mono - (seen! - thing.due)
+        if (projected <= looked) {
+          thing.since = looked
+          thing.order = orders++
+        } else {
+          thing.since = projected
+        }
       }
       looked = mono
       return read
@@ -101,14 +109,14 @@ const replay = (actions: readonly Action[]): ReplayState => {
       const deadline = firstOf('deadline')
       const byWall = Number.isFinite(read) ? read : seen!
       const first = deadline && (!wait || deadline.due - byWall < wait.due - clock.monotonic()) ? 'deadline' : 'wait'
-      armed = { read, seen, asked: things.length, first }
+      armed = { read, seen, mono: clock.monotonic(), asked: things.length, first }
       return at.sources.timer(ms, run)
     },
   }
   const things: Thing[] = []
-  /** The count as the clock last looked at the time of day, and how many deadlines it has seen the time of come. */
+  /** The count as the clock last looked at the time of day, and the single monotonic order counter. */
   let looked = 0
-  let places = 0
+  let orders = 0
   const controller = new ClockController(sources)
   const { clock } = controller
   /** The time of day where it reads as one; `at.wall` is this, or no time at all while `broken`. */
@@ -134,20 +142,18 @@ const replay = (actions: readonly Action[]): ReplayState => {
    * and a deadline whose time has come on the count again, from when it became due.
    */
   const left = (thing: Thing): number => thing.since !== undefined ? thing.since - clock.monotonic() : thing.due - (thing.kind === 'wait' ? clock.monotonic() : seen!)
-  /** The first of a kind: the earliest due, and of those the one asked for first. A deadline whose time has come is not one of its kind any more. */
-  const firstOf = (kind: Thing['kind']): Thing | undefined => waits().reduce<Thing | undefined>((best, thing) => (thing.kind === kind && thing.since === undefined && (!best || thing.due < best.due) ? thing : best), undefined)
+  /** The first of a kind: the earliest due, and of those the lowest `order`. A deadline whose time has come is not one of its kind any more. */
+  const firstOf = (kind: Thing['kind']): Thing | undefined => waits().reduce<Thing | undefined>((best, thing) => (thing.kind === kind && thing.since === undefined && (!best || thing.due < best.due || (thing.due === best.due && thing.order < best.order)) ? thing : best), undefined)
+  const dueAt = (thing: Thing): number => thing.since ?? thing.due
   /**
-   * The one that is to run next, where anything is due. The first wait is due once the count reaches it. The deadlines
-   * whose time has come are due in the order it came. Of the first of each, the one that became due first runs, and
-   * of two that became due at the same moment, the one asked for first.
+   * Declarative strict total order over all eligible entries: waits whose due has been reached and deadlines whose
+   * time the clock has seen come, ordered by `(dueAt, order)`.
    */
   const next = (): Thing | undefined => {
-    const wait = firstOf('wait')
-    const deadline = waits().filter((thing) => thing.since !== undefined).sort((a, b) => a.place! - b.place!)[0]
-    const waitDue = wait !== undefined && wait.due <= clock.monotonic()
-    if (!deadline) return waitDue ? wait : undefined
-    if (!waitDue) return deadline
-    return deadline.since! < wait.due || (deadline.since === wait.due && deadline.id < wait.id) ? deadline : wait
+    const mono = clock.monotonic()
+    return waits()
+      .filter((thing) => (thing.kind === 'wait' ? thing.due <= mono : thing.since !== undefined))
+      .sort((a, b) => dueAt(a) - dueAt(b) || a.order - b.order)[0]
   }
   /** What is to run next, or where nothing is due, what is nearest to being: a wait before a deadline as near. */
   const ahead = (): Thing | undefined => {
@@ -170,6 +176,7 @@ const replay = (actions: readonly Action[]): ReplayState => {
       scheduledMono,
       // A deadline is for a time this far from what the clock will say once it looks. It is `until` that looks.
       due: kind === 'wait' ? scheduledMono + waitMs : (broken ? seen! : Math.max(seen ?? wall, wall)) + by,
+      order: kind === 'wait' ? orders++ : -1,
       state: 'waits',
       off: () => {},
     }
@@ -209,11 +216,11 @@ const replay = (actions: readonly Action[]): ReplayState => {
       }
     }
     thing.off = kind === 'wait' ? clock.after(by, run) : clock.until(thing.due, run)
+    if (kind === 'deadline') thing.order = orders++
     thing.known = Number.isFinite(read) ? read : seen
-    // A deadline for a time that had come already is due from where it was asked, behind those whose time had come.
+    // A deadline for a time that had come already is due from this look, identically to `after(0)`.
     if (kind === 'deadline' && thing.due <= seen!) {
       thing.since = clock.monotonic()
-      thing.place = places++
     }
   }
 
@@ -241,15 +248,23 @@ const replay = (actions: readonly Action[]): ReplayState => {
       holds(at.timers.length === (live.length ? 1 : 0), `timer count ${at.timers.length} disagrees with waits ${live.length}`)
       const timer = at.timers[0]
       if (timer) {
-        // The first of each kind is all the timer is for: what is behind it is due no sooner. Where a new head arrived
-        // after the timer was set and was already covered by it (e.g. wall stepped back so the new head is further off
-        // than the timer already armed), the timer stays as set and still wakes no later than the new head.
+        // The first of each kind is all the timer is for: what is behind it is due no sooner. Where monotonic time
+        // ticked without firing the timer, the timer's original `ms` was computed against `armed.mono`.
         const firsts = [firstOf('wait'), firstOf('deadline')].filter((thing) => thing !== undefined)
-        const lefts = firsts.map((thing) => thing.kind === 'wait' ? thing.due - mono : thing.due - (thing.id >= armed.asked ? thing.known! : Number.isFinite(armed.read) ? armed.read : armed.seen!))
+        const lefts = firsts.map((thing) => thing.kind === 'wait' ? thing.due - armed.mono : thing.due - (thing.id >= armed.asked ? thing.known! : Number.isFinite(armed.read) ? armed.read : armed.seen!))
         const expected = Math.min(Math.ceil(Math.min(...lefts)), MAX_TIMER_MS)
         const coveredNewHead = firsts.some((thing) => thing.id >= armed.asked)
-        if (coveredNewHead) holds(timer.ms <= expected, `the timer is for ${timer.ms}, late for ${expected}`)
-        else holds(timer.ms === expected, `the timer is for ${timer.ms}, expected ${expected}`)
+        if (mono === armed.mono && !coveredNewHead) holds(timer.ms === expected, `the timer is for ${timer.ms}, expected ${expected}`)
+        else if (mono === armed.mono) holds(timer.ms <= expected, `the timer is for ${timer.ms}, late for ${expected}`)
+        else {
+          const wait = firstOf('wait')
+          if (wait) holds(timer.at - at.mono <= Math.ceil(wait.due - mono), `timer remaining ${timer.at - at.mono} exceeds wait ${wait.due - mono}`)
+          const deadline = firstOf('deadline')
+          if (deadline && deadline.id >= armed.asked) {
+            const deadlineBound = Math.min(Math.ceil(deadline.due - deadline.known!), MAX_TIMER_MS)
+            holds(timer.at - at.mono <= deadlineBound, `timer remaining ${timer.at - at.mono} exceeds deadline ${deadlineBound}`)
+          }
+        }
       }
     } else {
       holds(at.timers.length === 0, 'timer armed while turn is pending')
@@ -309,6 +324,8 @@ const replay = (actions: readonly Action[]): ReplayState => {
       })
     } else if (action.kind === 'wake') {
       step(() => { at.wake(action.late) })
+    } else if (action.kind === 'tick') {
+      step(() => { at.mono += action.by })
     } else if (action.kind === 'stale') {
       step(() => { at.cancelled[at.cancelled.length - 1]!() })
     } else if (action.kind === 'turn') {
@@ -335,18 +352,23 @@ const replay = (actions: readonly Action[]): ReplayState => {
 
   // Build canonical relative-time abstract state snapshot BEFORE running the liveness drain.
   const waiting = waits()
+  // Canonicalize each entry's unique `order` by its rank among currently waiting entries so distinct relative orders
+  // never collide in the BFS state key.
+  const byOrder = [...waiting].sort((a, b) => a.order - b.order)
+  const rankOf = (thing: Thing): number => byOrder.indexOf(thing)
   // A wait is where it is from the count, and a deadline from what the clock has seen of the time of day: what the
   // clock does next is the same wherever on either the whole of it sits.
-  const kindOf = (thing: Thing): string => thing.kind === 'wait' ? 'w' : thing.since === undefined ? 'd' : `r${thing.place! - Math.min(...waiting.map((other) => other.place ?? Number.POSITIVE_INFINITY))}@`
+  const kindOf = (thing: Thing): string => thing.kind === 'wait' ? `w${rankOf(thing)}@` : thing.since === undefined ? `d${rankOf(thing)}@` : `r${rankOf(thing)}@`
   const rel = waiting.map((thing) => `${kindOf(thing)}${Math.round(left(thing) * 100) / 100}:${thing.effect}`).join(',')
   const deadline = firstOf('deadline')
+  const timerLeft = at.timers[0] ? Math.round((at.timers[0].at - at.mono) * 100) / 100 : -1
   const snapshot: ReplayState = {
     key: [
       closed ? 'C' : stopped !== undefined ? 'S' : 'R',
       `n=${things.length}`,
       `w=[${rel}]`,
-      // What the timer was set for is the clock's own to know: calling off the first of the other kind leaves it.
-      `t=${at.timers[0] ? `${at.timers[0].ms}${armed.first[0]}` : -1}`,
+      // Remaining delay and queue of the armed timer: calling off the first of the other kind leaves it.
+      `t=${at.timers[0] ? `${timerLeft}${armed.first[0]}` : -1}`,
       `u=${at.turns}`,
       `s=${at.cancelled.length > 0 ? 1 : 0}`,
       `g=${seen === undefined ? '-' : wall - seen}`,
@@ -361,6 +383,7 @@ const replay = (actions: readonly Action[]): ReplayState => {
     asked: things.length,
     waitingSlots: waiting.map((thing) => thing.id),
     hasTimer: at.timers.length === 1,
+    timerLeft,
     hasTurn: at.turns > 0,
     hasStale: at.cancelled.length > 0,
   }
@@ -436,6 +459,7 @@ describe('exhaustive bounded state-space proof', () => {
       }
       if (state.hasTimer) {
         actions.push({ kind: 'wake', late: -0.5 }, { kind: 'wake', late: 0 }, { kind: 'wake', late: 1 })
+        if (state.timerLeft > 1) actions.push({ kind: 'tick', by: 1 })
       }
       if (state.hasStale) actions.push({ kind: 'stale' })
       if (state.hasTurn) actions.push({ kind: 'turn' })
@@ -515,7 +539,10 @@ describe('exhaustive bounded state-space proof', () => {
       for (const slot of state.waitingSlots) actions.push({ kind: 'cancel', slot })
       if (!state.suspended) actions.push({ kind: 'suspend' })
       else actions.push({ kind: 'resume', span: 1 })
-      if (state.hasTimer) actions.push({ kind: 'wake', late: -0.5 }, { kind: 'wake', late: 0 })
+      if (state.hasTimer) {
+        actions.push({ kind: 'wake', late: -0.5 }, { kind: 'wake', late: 0 })
+        if (state.timerLeft > 1 && state.timerLeft <= 2) actions.push({ kind: 'tick', by: 1 })
+      }
       if (state.hasTurn) actions.push({ kind: 'turn' })
       // A deadline that is far off is got near to a hop at a time, and one that is near, a millisecond at a time.
       if (Number.isFinite(state.wallPast) && state.wallPast < -2) actions.push({ kind: 'wall', by: Math.min(MAX_TIMER_MS, -state.wallPast - 1) })

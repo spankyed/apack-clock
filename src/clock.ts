@@ -106,37 +106,31 @@ const SET_AFTER_MS = 2
 
 interface Entry {
   /**
-   * When this entry may run: for a wait, the moment on `monotonic()` (active time, excluding suspended spans); for a
-   * deadline, the time of day `now` is to have said. Once the clock has seen a deadline's time come, it is the
-   * moment on `monotonic()` at which the deadline became due, as a wait's is.
+   * When this entry may run: for an entry in `heap` (a wait, or a deadline whose time has come), a moment on
+   * `monotonic()` (active time, excluding suspended spans); for an entry in `deadlines`, the time of day `now` is to
+   * have said.
    */
   due: number
-  /** Which of a wait and a deadline that became due at the same moment was asked first: the lower. */
-  readonly seq: number
   /**
-   * Its place among entries of its heap with the same `due`: the lower is first. That is `seq`, until a deadline's
-   * time has come, and from then its place in the line of those, which is the order their times came in.
+   * Unique tie-breaker among entries with the same `due`: the lower runs first. Set from `nextSeq` when asked, and
+   * reassigned in wall-time order when a deadline is clamped to the previous look (`clear`).
    */
   order: number
   /** Callback to run when due; cleared on dispatch, cancel, or close so retained cancel handles do not retain it. */
   run: (() => void) | undefined
-  /** The heap it is in, while it waits. */
+  /** The heap it is in, while it waits (`heap` or `deadlines`). */
   queue: Entry[]
   /** Slot in that heap while present. */
   index: number
 }
 
-/** Whether `a` is the lower of two numbers that are never the same, so that it is one of them alone. */
-const lower = (a: number, b: number): boolean => Math.min(a, b) === a
-
-/** Whether `a` is before `b` in the heap they share: no two there have both the same `due` and the same `order`. */
-const before = (a: Entry, b: Entry): boolean => a.due < b.due || (a.due === b.due && lower(a.order, b.order))
-
-/**
- * Whether `a` became due before `b`, one a wait and the other a deadline whose time has come: the one asked first,
- * of two that became due at the same moment. No two entries share a `seq`.
- */
-const dueFirst = (a: Entry, b: Entry): boolean => a.due < b.due || (a.due === b.due && lower(a.seq, b.seq))
+/** Strict total order on a heap: earliest `due` first, then lowest unique `order`. */
+const before = (a: Entry, b: Entry): boolean =>
+  a.due < b.due || (
+    a.due === b.due &&
+    // Stryker disable next-line EqualityOperator: every entry has a unique order, so < and <= are equivalent.
+    a.order < b.order
+  )
 
 const assertFinite = (ms: number): void => {
   if (!Number.isFinite(ms)) throw new RangeError(`A clock expects a finite wait in milliseconds, and was given ${String(ms)}`)
@@ -291,17 +285,11 @@ export class ClockController {
       turn: given.turn ?? ownedTurns!.turn,
     }
 
-    /** Indexed min-heap of the waits: earliest due on `monotonic()` first, then lowest `seq`. */
+    /** Indexed min-heap of waits and reached deadlines: earliest `due` on `monotonic()` first, then lowest `order`. */
     const heap: Entry[] = []
-    /** Indexed min-heap of the deadlines whose time has not come: earliest time of day first, then lowest `seq`. */
+    /** Indexed min-heap of deadlines whose time has not come: earliest time of day first, then lowest `order`. */
     const deadlines: Entry[] = []
-    /**
-     * The deadlines whose time has come, in the order it came, each due from the moment on `monotonic()` it became
-     * due. Each joins at the end, behind every one already there, so this is a heap as it stands, and one can be
-     * called off from the middle of it as from the others.
-     */
-    const reached: Entry[] = []
-    /** One count for all of them, so which of a wait and a deadline was asked first can be told. */
+    /** Strictly increasing sequence counter shared across all entries so every entry has a unique `order`. */
     let nextSeq = 0
     /**
      * The moment on `monotonic()` at which the clock last looked at the time of day. No deadline still held for its
@@ -336,7 +324,7 @@ export class ClockController {
     /** Count of due entries actually dispatched to user callbacks. */
     let dispatched = 0
 
-    const waiting = (): number => heap.length + deadlines.length + reached.length
+    const waiting = (): number => heap.length + deadlines.length
 
     const disarm = (): void => {
       if (!armed) return
@@ -369,26 +357,32 @@ export class ClockController {
 
     /**
      * Looks at the time of day, `monotonic` having just read `raw`, and returns what `wall` read. Every deadline whose
-     * time has come by what `now` says joins those that are due, in the order of their times, each from the moment it
-     * became due: as long before this look as the time of day is past its time, and no earlier than the look before,
-     * when it was not yet due. The time of day set forward, or gone on through a suspended span, is past a deadline
-     * by more than the count has gone on, and the look before is all that is known of when.
+     * time has come by what `now` says is promoted into `heap` with a fixed active-monotonic `due`: as long before
+     * this look as `said` is past its time, clamped to `clear` (the previous look). Clamped deadlines receive fresh
+     * `order` values in wall-time order so they run behind entries already due at `clear` and in target-time order
+     * among themselves; unclamped deadlines keep their ask-time `order` for exact-moment ties with waits.
      */
     const look = (raw: number): number => {
       const wall = read()
       const at = monotonicAt(raw)
       for (let first = deadlines[0]; first !== undefined && first.due <= said!; first = deadlines[0]) {
         removeAt(deadlines, 0)
-        first.due = Math.max(clear, at - (said! - first.due))
-        first.order = nextSeq++
-        first.queue = reached
-        place(reached, reached.length, first)
+        const projected = at - (said! - first.due)
+        if (projected <= clear) {
+          first.due = clear
+          first.order = nextSeq++
+        } else {
+          first.due = projected
+        }
+        first.queue = heap
+        place(heap, heap.length, first)
+        siftUp(heap, first.index)
       }
       clear = at
       return wall
     }
 
-    /** How long until the first wait is due, `monotonic` reading `raw`: nothing or less once it is, and without end where none waits. */
+    /** How long until the first entry in `heap` is due, `monotonic` reading `raw`: nothing or less once it is, and without end where none waits. */
     const waitLeft = (raw: number): number => {
       const first = heap[0]
       return first ? first.due - monotonicAt(raw) : Number.POSITIVE_INFINITY
@@ -419,9 +413,9 @@ export class ClockController {
       disarm()
       if (waiting() === 0) return
       const raw = rawMono ?? from.monotonic()
-      // The deadlines first: looking at the time of day may find one whose time has come, which is due at once.
+      // The deadlines first: looking at the time of day may promote one into `heap`, where it is due at once.
       const deadline = deadlineLeft(rawWall ?? (deadlines.length > 0 ? look(raw) : Number.NaN))
-      const wait = reached.length > 0 ? 0 : waitLeft(raw)
+      const wait = waitLeft(raw)
       const left = Math.min(wait, deadline)
       if (left <= 0) {
         turning = true
@@ -440,23 +434,16 @@ export class ClockController {
       armed = { token, cancel, ms, armedAt: raw, queue: heap.length > 0 && wait <= deadline ? heap : deadlines }
     }
 
-    /**
-     * Runs what became due first if anything is due, and only it: each entry runs on a turn of its own. The first
-     * wait and the first deadline whose time has come are each the first of their kind, and of the two, the one that
-     * became due first runs, or the one asked first where that was at the same moment.
-     */
+    /** Runs the first due entry under the single `(due, order)` total order on `heap`, one entry per turn. */
     const next = (): void => {
       if (closed || suspended !== undefined) return
       const raw = from.monotonic()
       const wall = deadlines.length > 0 ? look(raw) : undefined
-      const wait = waitLeft(raw)
-      const deadline = reached[0]
-      if (wait > 0 && deadline === undefined) { arm(raw, wall); return }
-      const queue = deadline !== undefined && (wait > 0 || dueFirst(deadline, heap[0]!)) ? reached : heap
-      const first = queue[0]!
+      if (waitLeft(raw) > 0) { arm(raw, wall); return }
+      const first = heap[0]!
       const run = first.run!
       first.run = undefined
-      removeAt(queue, 0)
+      removeAt(heap, 0)
       dispatched++
       // Whatever it throws is handed on, and what still waits is seen to either way.
       running = true
@@ -473,16 +460,18 @@ export class ClockController {
      * that deadline is a new first and due sooner than the timer wakes. Otherwise the timer is left alone, so asking
      * the time sets none while the time of day goes on as the count does.
      */
-    const seeToDeadlines = (raw: number, wall: number, newFirst: boolean): void => {
+    const seeToDeadlines = (raw: number, wall: number, newFirst: boolean, dueNow: boolean): void => {
       const left = deadlineLeft(wall)
       const late = Number.isFinite(wall) && armed !== undefined && armedLeft(raw) - left >= SET_AFTER_MS
-      if (reached.length > 0 || late || (newFirst && !covered(left, raw))) arm(raw, wall)
+      if (dueNow || late || (newFirst && !covered(left, raw))) arm(raw, wall)
     }
 
     const now: Clock['now'] = () => {
       if (deadlines.length > 0) {
         const raw = rawNow()
-        seeToDeadlines(raw, look(raw), false)
+        const beforeCount = deadlines.length
+        const wall = look(raw)
+        seeToDeadlines(raw, wall, false, deadlines.length < beforeCount)
       } else {
         read()
       }
@@ -491,12 +480,11 @@ export class ClockController {
 
     /** Puts an entry in a heap, and returns what calls it off, which sets the timer again only where it was set for the first of that heap. */
     const enqueue = (queue: Entry[], due: number, run: () => void): (() => void) => {
-      const seq = nextSeq++
-      const entry: Entry = { due, seq, order: seq, run, queue, index: queue.length }
+      const entry: Entry = { due, order: nextSeq++, run, queue, index: queue.length }
       queue.push(entry)
       siftUp(queue, entry.index)
       return () => {
-        // A deadline is in another heap once its time has come.
+        // A deadline moves from `deadlines` to `heap` once its time has come.
         const held = entry.queue
         if (held[entry.index] !== entry) return
         const wasHead = entry.index === 0
@@ -511,13 +499,14 @@ export class ClockController {
       if (closed) throw new ClockClosedError()
       const left = Math.max(0, ms)
       const raw = rawNow()
-      const due = monotonicAt(raw) + left
+      const at = monotonicAt(raw)
+      const due = at + left
       if (!Number.isFinite(due)) {
         throw new RangeError(`A clock wait of ${String(ms)} ms overflows the monotonic deadline`)
       }
       const wasFirst = heap[0]
       const cancel = enqueue(heap, due, run)
-      if (heap[0] !== wasFirst && !covered(left, raw)) arm(raw)
+      if (heap[0] !== wasFirst && !covered(due - at, raw)) arm(raw)
       return cancel
     }
 
@@ -527,12 +516,14 @@ export class ClockController {
       }
       if (closed) throw new ClockClosedError()
       const raw = rawNow()
+      const beforeCount = deadlines.length
       // Throws until `wall` has read finite: there is nothing yet to hold a deadline to.
       const wall = look(raw)
+      const dueNow = time <= said! || deadlines.length < beforeCount
       const wasFirst = deadlines[0]
-      // One whose time has come already is due from this look, behind every deadline that was due before it.
-      const cancel = time > said! ? enqueue(deadlines, time, run) : enqueue(reached, clear, run)
-      seeToDeadlines(raw, wall, deadlines[0] !== wasFirst)
+      // One whose time has come already joins `heap` at this look, identically to `after(0)`.
+      const cancel = time > said! ? enqueue(deadlines, time, run) : enqueue(heap, clear, run)
+      seeToDeadlines(raw, wall, deadlines[0] !== wasFirst, dueNow)
       return cancel
     }
 
@@ -570,7 +561,7 @@ export class ClockController {
       if (suspended !== undefined) finishSuspend(suspended, from.monotonic())
       closed = true
       disarm()
-      for (const queue of [heap, deadlines, reached]) {
+      for (const queue of [heap, deadlines]) {
         for (const entry of queue) entry.run = undefined
         queue.length = 0
       }
@@ -595,7 +586,7 @@ export class ClockController {
     }
     this.close = close
     clockInternals.set(this, {
-      nextDue: () => (reached[0] ?? heap[0])?.due,
+      nextDue: () => heap[0]?.due,
       nextDeadline: () => deadlines[0]?.due,
       activeBase: () => activeBase,
       resumeAnchor: () => resumeAnchor,
