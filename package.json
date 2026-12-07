@@ -17,20 +17,20 @@
       "import": "./dist/testing.js"
     },
     "./deadline-clock": {
-      "types": "./dist/deadline-clock-index.d.ts",
-      "import": "./dist/deadline-clock-index.js"
+      "types": "./dist/deadline-clock/index.d.ts",
+      "import": "./dist/deadline-clock/index.js"
     },
     "./deadline-clock/testing": {
-      "types": "./dist/deadline-clock-testing.d.ts",
-      "import": "./dist/deadline-clock-testing.js"
+      "types": "./dist/deadline-clock/testing.d.ts",
+      "import": "./dist/deadline-clock/testing.js"
     },
     "./exact-clock": {
-      "types": "./dist/exact-clock-index.d.ts",
-      "import": "./dist/exact-clock-index.js"
+      "types": "./dist/exact-clock/index.d.ts",
+      "import": "./dist/exact-clock/index.js"
     },
     "./exact-clock/testing": {
-      "types": "./dist/exact-clock-testing.d.ts",
-      "import": "./dist/exact-clock-testing.js"
+      "types": "./dist/exact-clock/testing.d.ts",
+      "import": "./dist/exact-clock/testing.js"
     }
   },
   "files": [

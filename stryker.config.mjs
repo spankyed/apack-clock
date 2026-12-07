@@ -8,9 +8,9 @@ const mutate =
   variant === 'clock'
     ? ['src/clock.ts', 'src/testing.ts', 'src/index.ts']
     : variant === 'deadline-clock'
-      ? ['src/deadline-clock.ts', 'src/deadline-clock-index.ts', 'src/deadline-clock-testing.ts']
+      ? ['src/deadline-clock/**/*.ts']
       : variant === 'exact-clock'
-        ? ['src/exact.ts', 'src/exact-clock.ts', 'src/exact-clock-index.ts', 'src/exact-clock-testing.ts']
+        ? ['src/exact-clock/**/*.ts']
         : ['src/**/*.ts']
 
 export default {

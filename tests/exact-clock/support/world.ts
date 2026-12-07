@@ -1,4 +1,4 @@
-import type { ClockSources } from '../../../src/exact-clock-index.ts'
+import type { ClockSources } from '../../../src/exact-clock/index.ts'
 import { checkedSources } from '../../support/checked-sources.ts'
 
 /** What a clock is given in a spec: time that moves only when told to, and timers and turns that run only when told to. */

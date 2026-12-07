@@ -21,8 +21,13 @@ const root = path.resolve(import.meta.dirname, '..')
 const distDir = path.join(root, 'dist')
 const tsc = path.join(root, 'node_modules', 'typescript', 'bin', 'tsc')
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
+const walk = (dir, prefix = '') =>
+  fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name
+    return entry.isDirectory() ? walk(path.join(dir, entry.name), rel) : [rel]
+  })
 const snapshot = () => new Map(
-  fs.readdirSync(distDir).sort().map((name) => [name, sha256(fs.readFileSync(path.join(distDir, name)))]),
+  walk(distDir).sort().map((name) => [name, sha256(fs.readFileSync(path.join(distDir, name)))]),
 )
 
 const first = snapshot()
@@ -45,29 +50,29 @@ const jsRaw = indexJsBytes.length + clockJsBytes.length
 const jsGzip = gzipSync(Buffer.concat([indexJsBytes, clockJsBytes]), { level: 9 }).length
 const testingJsBytes = fs.readFileSync(path.join(distDir, 'testing.js'))
 const testingJsGzip = gzipSync(testingJsBytes, { level: 9 }).length
-const deadlineIndexJsBytes = fs.readFileSync(path.join(distDir, 'deadline-clock-index.js'))
-const deadlineClockJsBytes = fs.readFileSync(path.join(distDir, 'deadline-clock.js'))
+const deadlineIndexJsBytes = fs.readFileSync(path.join(distDir, 'deadline-clock/index.js'))
+const deadlineClockJsBytes = fs.readFileSync(path.join(distDir, 'deadline-clock/clock.js'))
 const deadlineJsRaw = deadlineIndexJsBytes.length + deadlineClockJsBytes.length
 const deadlineJsGzip = gzipSync(Buffer.concat([deadlineIndexJsBytes, deadlineClockJsBytes]), { level: 9 }).length
-const deadlineTestingJsBytes = fs.readFileSync(path.join(distDir, 'deadline-clock-testing.js'))
+const deadlineTestingJsBytes = fs.readFileSync(path.join(distDir, 'deadline-clock/testing.js'))
 const deadlineTestingJsGzip = gzipSync(deadlineTestingJsBytes, { level: 9 }).length
-const exactJsBytes = fs.readFileSync(path.join(distDir, 'exact.js'))
-const exactIndexJsBytes = fs.readFileSync(path.join(distDir, 'exact-clock-index.js'))
-const exactClockJsBytes = fs.readFileSync(path.join(distDir, 'exact-clock.js'))
+const exactJsBytes = fs.readFileSync(path.join(distDir, 'exact-clock/exact.js'))
+const exactIndexJsBytes = fs.readFileSync(path.join(distDir, 'exact-clock/index.js'))
+const exactClockJsBytes = fs.readFileSync(path.join(distDir, 'exact-clock/clock.js'))
 const exactJsRaw = exactJsBytes.length + exactIndexJsBytes.length + exactClockJsBytes.length
 const exactJsGzip = gzipSync(Buffer.concat([exactJsBytes, exactIndexJsBytes, exactClockJsBytes]), { level: 9 }).length
-const exactTestingJsBytes = fs.readFileSync(path.join(distDir, 'exact-clock-testing.js'))
+const exactTestingJsBytes = fs.readFileSync(path.join(distDir, 'exact-clock/testing.js'))
 const exactTestingJsGzip = gzipSync(exactTestingJsBytes, { level: 9 }).length
 const dtsBytes = fs.readFileSync(path.join(distDir, 'index.d.ts'))
 const clockDtsBytes = fs.readFileSync(path.join(distDir, 'clock.d.ts'))
 const testingDtsBytes = fs.readFileSync(path.join(distDir, 'testing.d.ts'))
-const deadlineIndexDtsBytes = fs.readFileSync(path.join(distDir, 'deadline-clock-index.d.ts'))
-const deadlineClockDtsBytes = fs.readFileSync(path.join(distDir, 'deadline-clock.d.ts'))
-const deadlineTestingDtsBytes = fs.readFileSync(path.join(distDir, 'deadline-clock-testing.d.ts'))
-const exactDtsBytes = fs.readFileSync(path.join(distDir, 'exact.d.ts'))
-const exactIndexDtsBytes = fs.readFileSync(path.join(distDir, 'exact-clock-index.d.ts'))
-const exactClockDtsBytes = fs.readFileSync(path.join(distDir, 'exact-clock.d.ts'))
-const exactTestingDtsBytes = fs.readFileSync(path.join(distDir, 'exact-clock-testing.d.ts'))
+const deadlineIndexDtsBytes = fs.readFileSync(path.join(distDir, 'deadline-clock/index.d.ts'))
+const deadlineClockDtsBytes = fs.readFileSync(path.join(distDir, 'deadline-clock/clock.d.ts'))
+const deadlineTestingDtsBytes = fs.readFileSync(path.join(distDir, 'deadline-clock/testing.d.ts'))
+const exactDtsBytes = fs.readFileSync(path.join(distDir, 'exact-clock/exact.d.ts'))
+const exactIndexDtsBytes = fs.readFileSync(path.join(distDir, 'exact-clock/index.d.ts'))
+const exactClockDtsBytes = fs.readFileSync(path.join(distDir, 'exact-clock/clock.d.ts'))
+const exactTestingDtsBytes = fs.readFileSync(path.join(distDir, 'exact-clock/testing.d.ts'))
 
 const MAX_JS_RAW = 13_500
 const MAX_JS_GZIP = 4_200
@@ -87,12 +92,12 @@ if (testingJsBytes.length > MAX_TESTING_JS_RAW) throw new Error(`dist/testing.js
 if (testingJsGzip > MAX_TESTING_JS_GZIP) throw new Error(`dist/testing.js gzip grew to ${testingJsGzip} B (limit ${MAX_TESTING_JS_GZIP} B)`)
 if (deadlineJsRaw > MAX_DEADLINE_JS_RAW) throw new Error(`dist deadline-clock JS grew to ${deadlineJsRaw} B (limit ${MAX_DEADLINE_JS_RAW} B)`)
 if (deadlineJsGzip > MAX_DEADLINE_JS_GZIP) throw new Error(`dist deadline-clock JS gzip grew to ${deadlineJsGzip} B (limit ${MAX_DEADLINE_JS_GZIP} B)`)
-if (deadlineTestingJsBytes.length > MAX_DEADLINE_TESTING_JS_RAW) throw new Error(`dist/deadline-clock-testing.js grew to ${deadlineTestingJsBytes.length} B (limit ${MAX_DEADLINE_TESTING_JS_RAW} B)`)
-if (deadlineTestingJsGzip > MAX_DEADLINE_TESTING_JS_GZIP) throw new Error(`dist/deadline-clock-testing.js gzip grew to ${deadlineTestingJsGzip} B (limit ${MAX_DEADLINE_TESTING_JS_GZIP} B)`)
+if (deadlineTestingJsBytes.length > MAX_DEADLINE_TESTING_JS_RAW) throw new Error(`dist/deadline-clock/testing.js grew to ${deadlineTestingJsBytes.length} B (limit ${MAX_DEADLINE_TESTING_JS_RAW} B)`)
+if (deadlineTestingJsGzip > MAX_DEADLINE_TESTING_JS_GZIP) throw new Error(`dist/deadline-clock/testing.js gzip grew to ${deadlineTestingJsGzip} B (limit ${MAX_DEADLINE_TESTING_JS_GZIP} B)`)
 if (exactJsRaw > MAX_EXACT_JS_RAW) throw new Error(`dist exact-clock JS grew to ${exactJsRaw} B (limit ${MAX_EXACT_JS_RAW} B)`)
 if (exactJsGzip > MAX_EXACT_JS_GZIP) throw new Error(`dist exact-clock JS gzip grew to ${exactJsGzip} B (limit ${MAX_EXACT_JS_GZIP} B)`)
-if (exactTestingJsBytes.length > MAX_EXACT_TESTING_JS_RAW) throw new Error(`dist/exact-clock-testing.js grew to ${exactTestingJsBytes.length} B (limit ${MAX_EXACT_TESTING_JS_RAW} B)`)
-if (exactTestingJsGzip > MAX_EXACT_TESTING_JS_GZIP) throw new Error(`dist/exact-clock-testing.js gzip grew to ${exactTestingJsGzip} B (limit ${MAX_EXACT_TESTING_JS_GZIP} B)`)
+if (exactTestingJsBytes.length > MAX_EXACT_TESTING_JS_RAW) throw new Error(`dist/exact-clock/testing.js grew to ${exactTestingJsBytes.length} B (limit ${MAX_EXACT_TESTING_JS_RAW} B)`)
+if (exactTestingJsGzip > MAX_EXACT_TESTING_JS_GZIP) throw new Error(`dist/exact-clock/testing.js gzip grew to ${exactTestingJsGzip} B (limit ${MAX_EXACT_TESTING_JS_GZIP} B)`)
 
 // 1. Default clock: 1,000 non-head asks/cancels arm exactly 1 timer + 10,000 bulk-cancel tombstone check.
 const { ClockController } = await import(pathToFileURL(path.join(distDir, 'index.js')).href)
@@ -131,7 +136,7 @@ if (controller.waiting() !== 0 || activeTimers !== 0) {
 controller.close()
 
 // 2. Deadline clock: progressing fractional cross-queue stability in BOTH directions (`until` behind `after`, and `after` behind `until`).
-const { ClockController: DeadlineClockController } = await import(pathToFileURL(path.join(distDir, 'deadline-clock-index.js')).href)
+const { ClockController: DeadlineClockController } = await import(pathToFileURL(path.join(distDir, 'deadline-clock/index.js')).href)
 {
   let dMono = 0
   let dWall = 0
@@ -236,7 +241,7 @@ const { ClockController: DeadlineClockController } = await import(pathToFileURL(
 }
 
 // 4. Exact clock: progressing fractional cross-queue stability (both directions) and 1,000 promoted deadlines on resume().
-const { ClockController: ExactClockController } = await import(pathToFileURL(path.join(distDir, 'exact-clock-index.js')).href)
+const { ClockController: ExactClockController } = await import(pathToFileURL(path.join(distDir, 'exact-clock/index.js')).href)
 for (const first of ['wait', 'deadline']) {
   let eMono = 0
   let eWall = 0

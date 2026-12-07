@@ -17,7 +17,7 @@
 // properties within those bounds; the independent rational model and exact-contract suite cover fractional and
 // coarse-origin arithmetic. It is not an exhaustive proof over binary64 values or unbounded scheduling histories.
 import { describe, expect, it } from 'vitest'
-import { ClockController, ClockClosedError, MAX_TIMER_MS, type ClockSources } from '../../src/exact-clock-index.ts'
+import { ClockController, ClockClosedError, MAX_TIMER_MS, type ClockSources } from '../../src/exact-clock/index.ts'
 import { world } from './support/world.ts'
 
 type Effect = 'none' | 'ask0' | 'until0' | 'now' | 'cancelNext' | 'suspend' | 'close' | 'throw'

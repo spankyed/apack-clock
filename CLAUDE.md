@@ -17,18 +17,18 @@ and this file holds internal design details, vocabulary, proof-domain bounds, an
     (`firstFloatIn`, `<= 65` evaluations), active-target `advance()`, async microtask-flushing `advance()`/`next()`/`drain()`,
     `elapsed()`, `setWall()`, and `maxSteps` runaway protection.
 - **Deadline variant (`@apackdev/clock/deadline-clock` & `@apackdev/clock/deadline-clock/testing`):**
-  - `src/deadline-clock.ts` conservatively extends the duration clock with wall-clock `until(time, run)` using two
+  - `src/deadline-clock/clock.ts` conservatively extends the duration clock with wall-clock `until(time, run)` using two
     indexed min-heaps (`heap` and `deadlines`), one unified `(due, order)` arbitration queue, `projected <= clear`
-    clamping and ticket reassignment, and `armed.left` cross-queue wake-plan stability. `src/deadline-clock-index.ts`
+    clamping and ticket reassignment, and `armed.left` cross-queue wake-plan stability. `src/deadline-clock/index.ts`
     re-exports only the public `@apackdev/clock/deadline-clock` contract (keeping `clockInternals` internal).
-  - `src/deadline-clock-testing.ts` wraps deadline `ClockController` with the same exact `BigInt` progression
+  - `src/deadline-clock/testing.ts` wraps deadline `ClockController` with the same exact `BigInt` progression
     coordinate, forward-predicate wait search, exact closed-form wall-deadline reachability, and active-target `advance()`.
 - **Exact variant (`@apackdev/clock/exact-clock` & `@apackdev/clock/exact-clock/testing`, experimental):**
-  - `src/exact.ts` holds package-internal `2^-1074` ms `BigInt` arithmetic (`floatToExact`, `exactToFloat`,
+  - `src/exact-clock/exact.ts` holds package-internal `2^-1074` ms `BigInt` arithmetic (`floatToExact`, `exactToFloat`,
     `exactToFloor`, `bitLength`, `MAX_EXACT`, `MS_UNIT`, and internal `exactMonotonicSources` adapter).
-  - `src/exact-clock.ts` implements the exact-core `ClockController` (`due: bigint`, exact active-time accounting,
-    nearest-even `monotonic()` projection). `src/exact-clock-index.ts` re-exports only the public contract.
-  - `src/exact-clock-testing.ts` wraps exact `ClockController` through `exactMonotonicSources` with exact-increment
+  - `src/exact-clock/clock.ts` implements the exact-core `ClockController` (`due: bigint`, exact active-time accounting,
+    nearest-even `monotonic()` projection). `src/exact-clock/index.ts` re-exports only the public contract.
+  - `src/exact-clock/testing.ts` wraps exact `ClockController` through `exactMonotonicSources` with exact-increment
     `advance(ms)` and closed-form wake calculation.
 - **Specs & verification:**
   - `tests/clock.spec.ts`, `tests/testing.spec.ts`, `tests/conformance.spec.ts`, `tests/proof.spec.ts`,

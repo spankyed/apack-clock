@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { exactToFloat, exactToFloor, floatToExact, MAX_EXACT, MS_UNIT } from '../../src/exact.ts'
+import { exactToFloat, exactToFloor, floatToExact, MAX_EXACT, MS_UNIT } from '../../src/exact-clock/exact.ts'
 
 describe('exact binary64 millisecond arithmetic', () => {
   it('embeds known rationals and every finite power of two without changing their values', () => {

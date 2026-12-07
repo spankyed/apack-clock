@@ -59,10 +59,10 @@ jobs:
             while IFS= read -r file; do
               [ -z "$file" ] && continue
               case "$file" in
-                src/exact.ts|src/exact-clock.ts|src/exact-clock-index.ts|src/exact-clock-testing.ts|tests/exact-clock/*)
+                src/exact-clock/*|tests/exact-clock/*)
                   run_exact=true
                   ;;
-                src/deadline-clock.ts|src/deadline-clock-index.ts|src/deadline-clock-testing.ts|tests/deadline-clock/*)
+                src/deadline-clock/*|tests/deadline-clock/*)
                   run_deadline=true
                   ;;
                 src/clock.ts|src/testing.ts|src/index.ts|tests/*.spec.ts)

@@ -8,7 +8,7 @@
 // Both the driver and the production scheduler use exact integer multiples of 2^-1074 ms internally. Public
 // monotonic readings are nearest-even Number projections; they never feed back into duration construction. Wall
 // readings are directed-down projections of a separate exact anchor, changed only by an explicit `setWall()`.
-import { ClockController, clockInternals, type Clock } from './exact-clock.ts'
+import { ClockController, clockInternals, type Clock } from './clock.ts'
 import { exactMonotonicSources, exactToFloat, exactToFloor, floatToExact, MAX_EXACT } from './exact.ts'
 
 export interface TestClockOptions {
