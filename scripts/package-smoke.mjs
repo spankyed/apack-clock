@@ -24,6 +24,8 @@ try {
   fs.writeFileSync(path.join(consumer, 'entries.mjs'), `
 import * as clock from '@apackdev/clock'
 import * as testing from '@apackdev/clock/testing'
+import * as fullClock from '@apackdev/clock/full-clock'
+import * as fullTesting from '@apackdev/clock/full-clock/testing'
 for (const name of ['ClockController', 'ClockClosedError']) if (typeof clock[name] !== 'function') throw new Error('@apackdev/clock has no ' + name)
 if (clock.MAX_TIMER_MS !== 0x7fffffff) throw new Error('@apackdev/clock has no MAX_TIMER_MS')
 if (typeof testing.TestClock !== 'function') throw new Error('@apackdev/clock/testing has no TestClock')
@@ -34,12 +36,15 @@ await tc.advance(10)
 await done
 tc.close()
 if (!woke) throw new Error('@apackdev/clock/testing TestClock failed to wake sleep')
-const tc2 = new testing.TestClock({ wall: 1_000 })
+for (const name of ['ClockController', 'ClockClosedError']) if (typeof fullClock[name] !== 'function') throw new Error('@apackdev/clock/full-clock has no ' + name)
+if (fullClock.MAX_TIMER_MS !== 0x7fffffff) throw new Error('@apackdev/clock/full-clock has no MAX_TIMER_MS')
+if (typeof fullTesting.TestClock !== 'function') throw new Error('@apackdev/clock/full-clock/testing has no TestClock')
+const ftc = new fullTesting.TestClock({ wall: 1_000 })
 let reached
-tc2.clock.until(1_025, () => { reached = tc2.clock.now() })
-await tc2.advance(25)
-tc2.close()
-if (reached !== 1_025) throw new Error('@apackdev/clock/testing TestClock ran until() at ' + reached)
+ftc.clock.until(1_025, () => { reached = ftc.clock.now() })
+await ftc.advance(25)
+ftc.close()
+if (reached !== 1_025) throw new Error('@apackdev/clock/full-clock/testing TestClock ran until() at ' + reached)
 `)
   execFileSync(process.execPath, ['entries.mjs'], { cwd: consumer, stdio: 'inherit' })
   fs.writeFileSync(path.join(consumer, 'consumer.ts'), `
@@ -52,13 +57,20 @@ import {
   type ClockSources,
 } from '@apackdev/clock'
 import { TestClock, type TestClockOptions } from '@apackdev/clock/testing'
+import {
+  ClockController as FullClockController,
+  ClockClosedError as FullClockClosedError,
+  MAX_TIMER_MS as FULL_MAX_TIMER_MS,
+  type Clock as FullClock,
+  type ClockSleepOptions as FullClockSleepOptions,
+  type ClockSources as FullClockSources,
+} from '@apackdev/clock/full-clock'
+import { TestClock as FullTestClock, type TestClockOptions as FullTestClockOptions } from '@apackdev/clock/full-clock/testing'
 
-const minimal: Clock = { now: () => 0, monotonic: () => 0, after: () => () => {}, until: () => () => {}, sleep: async () => {} }
+const minimal: Clock = { now: () => 0, monotonic: () => 0, after: () => () => {}, sleep: async () => {} }
 const controller = new ClockController()
 const handoff: Clock = controller.clock
 const monoMs: number = handoff.monotonic()
-const callOff: () => void = handoff.until(Date.now() + 1_000, () => {})
-callOff()
 // @ts-expect-error ClockController must not be assignable to Clock.
 const leaked: Clock = controller
 // @ts-expect-error Consumer Clock must not expose host close().
@@ -76,6 +88,16 @@ const testMonoMs: number = testHandoff.monotonic()
 const elapsedMs: number = tc.elapsed()
 // @ts-expect-error TestClock must not be assignable to Clock.
 const leakedTest: Clock = tc
+const fullMinimal: FullClock = { now: () => 0, monotonic: () => 0, after: () => () => {}, until: () => () => {}, sleep: async () => {} }
+const fullController = new FullClockController()
+const fullHandoff: FullClock = fullController.clock
+const fullCancel: () => void = fullHandoff.until(Date.now() + 1_000, () => {})
+fullCancel()
+const fullOpts: FullClockSleepOptions = {}
+const fullPartial: Partial<FullClockSources> = {}
+const fullTcOpts: FullTestClockOptions = { wall: 1_000, maxSteps: 100 }
+const fullTc = new FullTestClock(fullTcOpts)
+const fullTestHandoff: FullClock = fullTc.clock
 void minimal
 void monoMs
 void leaked
@@ -87,6 +109,12 @@ void elapsedMs
 void leakedTest
 void ClockClosedError
 void MAX_TIMER_MS
+void fullMinimal
+void fullOpts
+void fullPartial
+void fullTestHandoff
+void FullClockClosedError
+void FULL_MAX_TIMER_MS
 `)
   const tsc57 = path.join(root, 'node_modules', 'typescript-5.7', 'bin', 'tsc')
   // 1. Browser ES2023+DOM consumer (`types: []`, no `ESNext.Disposable`, `skipLibCheck: false`): proves dist/index.d.ts

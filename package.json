@@ -15,6 +15,14 @@
     "./testing": {
       "types": "./dist/testing.d.ts",
       "import": "./dist/testing.js"
+    },
+    "./full-clock": {
+      "types": "./dist/full-clock.d.ts",
+      "import": "./dist/full-clock.js"
+    },
+    "./full-clock/testing": {
+      "types": "./dist/full-clock-testing.d.ts",
+      "import": "./dist/full-clock-testing.js"
     }
   },
   "files": [

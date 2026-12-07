@@ -1,7 +1,13 @@
 import { playwright } from '@vitest/browser-playwright'
 import { defineConfig } from 'vitest/config'
 
-const specs = ['tests/**/*.spec.ts']
+const variant = process.env.CLOCK_VARIANT ?? 'all'
+const specs =
+  variant === 'clock'
+    ? ['tests/*.spec.ts']
+    : variant === 'full-clock'
+      ? ['tests/full-clock/**/*.spec.ts']
+      : ['tests/**/*.spec.ts']
 
 export const shared = {
   // The runs drawn from a seed take a moment, and longer on a slow machine: a minute is for one that never comes to

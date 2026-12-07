@@ -24,7 +24,7 @@ describe('in a dedicated Web Worker', () => {
         ok: true,
         hasWindow: false,
         hasSetImmediate: false,
-        ran: ['zero-1', 'zero-2:1', 'delayed', 'deadline:true'],
+        ran: ['zero-1', 'zero-2:1', 'delayed'],
         abortResult: 'worker-abort',
         closedAfter: true,
         waiting: 0,

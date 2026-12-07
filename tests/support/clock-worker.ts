@@ -17,8 +17,6 @@ const run = async (): Promise<void> => {
     clock.after(0, () => { ran.push('zero-1'); void Promise.resolve().then(() => { microtasks++ }) })
     clock.after(0, () => { ran.push(`zero-2:${microtasks}`) })
     clock.after(15, () => { ran.push('delayed') })
-    const asked = clock.now()
-    clock.until(asked + 25, () => { ran.push(`deadline:${clock.now() >= asked + 25}`) })
     const abortController = new AbortController()
     const aborted = clock.sleep(5_000, { signal: abortController.signal }).then(
       () => 'resolved',
