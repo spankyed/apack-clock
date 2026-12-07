@@ -39,10 +39,11 @@ public contract; this file holds internal design details, vocabulary, and contri
   multiple `after()` / cancel edits inside one callback settle into at most one underlying timer call.
 - **Stale wakeup guard (`armed.token`):** every armed underlying timer carries a fresh object token so a cancelled
   timer firing late cannot disarm or leak a newer timer.
-- **A timer that wakes in time anyway is left alone (`armed.ms`, `armed.queue`):** a new first of either heap sets the
-  timer again only where it is due sooner than the timer was set for, and calling off the first of a heap only where
-  the timer was set for that heap. A wait and a deadline never set a timer for each other's sake while the other is
-  due first.
+- **A timer that wakes in time anyway is left alone (`armed.ms`, `armed.armedAt`, `armed.queue`):** a new first of
+  either heap sets the timer again only where it is due sooner than what remains on the armed timer
+  (`armed.ms - (from.monotonic() - armed.armedAt)`), and calling off the first of a heap only where the timer was set
+  for that heap (`heap.length > 0 && wait <= deadline ? heap : deadlines`, so overflowing deadline waits still belong
+  to `deadlines`). A wait and a deadline never set a timer for each other's sake while the other is due first.
 - **Unified active monotonic timeline (`O(1)` `resume()`):** `after()`, `arm()`, `next()`, and `clock.monotonic()` all
   use `activeBase + ((suspended ?? from.monotonic()) - resumeAnchor)` with immutable `readonly due`, so `resume()`
   never walks or re-heapifies the heap and `clock.monotonic() >= entry.due` holds with zero float drift.
@@ -54,19 +55,20 @@ public contract; this file holds internal design details, vocabulary, and contri
 - **One count of asks for both heaps (`nextSeq`), and one rule for which heap runs (`next`):** whichever head has been
   due longer, each by its own clock, and the one asked first of two due as long. Within a heap the order is by `due`,
   never by how long is left, which rounds.
-- **`now()` sees to a deadline the time of day was set towards (`wakesLate`, `SET_AFTER_MS`):** the clock is not told
-  when the time of day is set, so where it is asked the time is where it finds out. It asks for a turn where the
-  first deadline is due, sets the timer again where the one set (`armed.wakeAt`) would wake `SET_AFTER_MS` or more
-  after the first deadline is due by `wall`, and touches no timer otherwise: with the time of day never set, a timer
-  set by it wakes less than that after, so asking the time sets none. `until` asks `now()`, so it does the same.
-- **`wall` is read in three places:** `now()` (and so `until`), a wake (`next`), and setting the timer while a
-  deadline waits (`deadlineLeft`), whichever of `after`, `until`, or calling one off set it.
-- **The testing driver's wall time is one sum (`wallAt`):** what it was last set to and what has passed on virtual
-  monotonic time since, added at each reading and never kept as a running total, which neither moves by steps too
-  small to add nor lands on a deadline it has reached. Stepping to a deadline makes the wall time exactly the
-  deadline's from there on, and `advance(ms)` reaches a deadline up to what the wall time read plus `ms` (`asked`),
-  which is what its caller worked out for `until(now() + ms)`. What is due at once is judged by `said`, as the clock
-  judges it, so `maxSteps` counts what the clock would go on running.
+- **`now()` and `until()` share one deadline check (`seeDeadline`, `SET_AFTER_MS`):** the clock is not told when the
+  time of day is set, so where it is asked the time is where it finds out. It asks for a turn where the first deadline
+  is due, sets the timer again where the one set (`armed.ms - (from.monotonic() - armed.armedAt)`, avoiding precision
+  loss at large monotonic origins) would wake `SET_AFTER_MS` or more after the first deadline is due by `wall`, and
+  touches no timer otherwise (skipping `from.monotonic()` altogether where `armed.ms - left < SET_AFTER_MS`). `until()`
+  inserts first and calls `seeDeadline` once, so it reads `wall` once and never arms a throwaway timer.
+- **`wall` is read in three places:** `now()` / `until()`, a wake (`next`), and setting the timer while a deadline
+  waits (`deadlineLeft`), whichever of `after`, `until`, or calling one off set it — at most once per operation.
+- **The testing driver tracks one elapsed offset (`since`) from a paired `(monoBase, wallBase)` anchor:** both
+  `monotonic()` (`monoBase + since`) and `wall()` (`wallBase + since`) are computed from the same anchor reset on
+  `setWall()`, so wall time never loses precision or drifts from `elapsed()` even at coarse monotonic origins
+  (`2 ** 53`, `2 ** 60`). Re-anchoring on a deadline step happens only when `wallAt(wake.at)` rounds off
+  `wake.deadline`, and `advance(ms)` scopes `limit` and `asked` strictly inside `guard()`. What is due at once is
+  judged by `said`, as the clock judges it, so `maxSteps` counts what the clock would go on running.
 
 ## Glossary (one voice)
 

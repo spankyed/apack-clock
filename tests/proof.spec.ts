@@ -173,7 +173,7 @@ const replay = (actions: readonly Action[]): ReplayState => {
       }
     }
     thing.off = kind === 'wait' ? clock.after(by, run) : clock.until(thing.due, run)
-    thing.known = seen
+    thing.known = Number.isFinite(read) ? read : seen
   }
 
   const checkInvariants = (): void => {
@@ -200,11 +200,15 @@ const replay = (actions: readonly Action[]): ReplayState => {
       holds(at.timers.length === (next ? 1 : 0), `timer count ${at.timers.length} disagrees with waits ${live.length}`)
       const timer = at.timers[0]
       if (timer) {
-        // The first of each kind is all the timer is for: what is behind it is due no sooner.
+        // The first of each kind is all the timer is for: what is behind it is due no sooner. Where a new head arrived
+        // after the timer was set and was already covered by it (e.g. wall stepped back so the new head is further off
+        // than the timer already armed), the timer stays as set and still wakes no later than the new head.
         const firsts = [firstOf('wait'), firstOf('deadline')].filter((thing) => thing !== undefined)
         const lefts = firsts.map((thing) => thing.kind === 'wait' ? thing.due - mono : thing.due - (thing.id >= armed.asked ? thing.known! : Number.isFinite(armed.read) ? armed.read : armed.seen!))
         const expected = Math.min(Math.ceil(Math.min(...lefts)), MAX_TIMER_MS)
-        holds(timer.ms === expected, `the timer is for ${timer.ms}, expected ${expected}`)
+        const coveredNewHead = firsts.some((thing) => thing.id >= armed.asked)
+        if (coveredNewHead) holds(timer.ms <= expected, `the timer is for ${timer.ms}, late for ${expected}`)
+        else holds(timer.ms === expected, `the timer is for ${timer.ms}, expected ${expected}`)
       }
     } else {
       holds(at.timers.length === 0, 'timer armed while turn is pending')
@@ -472,6 +476,7 @@ describe('exhaustive bounded state-space proof', () => {
       // A deadline that is far off is got near to a hop at a time, and one that is near, a millisecond at a time.
       if (Number.isFinite(state.wallPast) && state.wallPast < -2) actions.push({ kind: 'wall', by: Math.min(MAX_TIMER_MS, -state.wallPast - 1) })
       else if (state.wallAhead < 1 && state.wallPast < 1) actions.push({ kind: 'wall', by: 1 })
+      actions.push({ kind: 'now' })
       return actions
     })
     expect(result.states).toBeGreaterThan(5_000)

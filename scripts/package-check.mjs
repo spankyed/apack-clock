@@ -45,10 +45,10 @@ const dtsBytes = fs.readFileSync(path.join(distDir, 'index.d.ts'))
 const clockDtsBytes = fs.readFileSync(path.join(distDir, 'clock.d.ts'))
 const testingDtsBytes = fs.readFileSync(path.join(distDir, 'testing.d.ts'))
 
-const MAX_JS_RAW = 19_300
-const MAX_JS_GZIP = 5_650
-const MAX_TESTING_JS_RAW = 13_700
-const MAX_TESTING_JS_GZIP = 4_200
+const MAX_JS_RAW = 20_300
+const MAX_JS_GZIP = 5_850
+const MAX_TESTING_JS_RAW = 14_400
+const MAX_TESTING_JS_GZIP = 4_350
 if (jsRaw > MAX_JS_RAW) throw new Error(`dist clock JS grew to ${jsRaw} B (limit ${MAX_JS_RAW} B)`)
 if (jsGzip > MAX_JS_GZIP) throw new Error(`dist clock JS gzip grew to ${jsGzip} B (limit ${MAX_JS_GZIP} B)`)
 if (testingJsBytes.length > MAX_TESTING_JS_RAW) throw new Error(`dist/testing.js grew to ${testingJsBytes.length} B (limit ${MAX_TESTING_JS_RAW} B)`)
@@ -90,11 +90,13 @@ for (let i = cancels.length - 1; i >= 0; i--) cancels[i]()
 headDeadline()
 if (armedCount !== 1) throw new Error(`Expected 1 armed timer across 1,000 first waits behind a deadline, saw ${armedCount}`)
 
-// The same the other way about: a wait first of everything, and each deadline the first of the deadlines.
+// The same the other way about: a wait first of everything, and each deadline the first of the deadlines, including
+// after monotonic time has moved part way through the wait (only 1 ms left, deadlines 2..1001 ms off).
 armedCount = 0
 cancels.length = 0
-const headWait = controller.clock.after(10, () => {})
-for (let i = 0; i < 1_000; i++) cancels.push(controller.clock.until(2_000 - i, () => {}))
+const headWait = controller.clock.after(100, () => {})
+mono = 99
+for (let i = 0; i < 1_000; i++) cancels.push(controller.clock.until(1_001 - i, () => {}))
 for (let i = cancels.length - 1; i >= 0; i--) cancels[i]()
 const elapsedMixedMs = performance.now() - startedMixed
 headWait()

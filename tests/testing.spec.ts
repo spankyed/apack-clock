@@ -659,11 +659,12 @@ describe('TestClock (@apackdev/clock/testing)', () => {
     await testClock.advance(0)
     await testClock.advance(0.125)
     expect(at).toBeUndefined()
+    expect(testClock.clock.now()).toBe(1_000.125)
     expect(testClock.elapsed()).toBe(2 ** 53)
-    // The next moment of virtual time is two on, and the deadline is reached there, at its exact time.
+    // Stepping to the deadline reaches its exact time without jumping elapsed() past a coarse ULP.
     expect(await testClock.next()).toBe(true)
     expect(at).toBe(1_000.25)
-    expect(testClock.elapsed()).toBe(2 ** 53 + 2)
+    expect(testClock.elapsed()).toBe(2 ** 53)
     testClock.close()
 
     // Asked to advance by as much as the deadline is off, it reaches it, though virtual time cannot move by so little.
@@ -676,6 +677,40 @@ describe('TestClock (@apackdev/clock/testing)', () => {
     expect(reached).toBe(1_000.25)
     expect(asked.elapsed()).toBe(2 ** 53)
     asked.close()
+
+    // At coarse monotonic origins, a no-op deadline never erases wall time from advance(), waits and deadlines stay
+    // in exact chronological order, and repeated next() steps keep elapsed() aligned with wall time.
+    const noLoss = new TestClock({ wall: 1_000 })
+    await noLoss.advance(2 ** 60)
+    noLoss.setWall(1_000)
+    noLoss.clock.until(1_001, () => {})
+    await noLoss.advance(256)
+    expect(noLoss.clock.now()).toBe(1_256)
+    expect(noLoss.elapsed()).toBe(2 ** 60 + 256)
+    noLoss.close()
+
+    const ordered = new TestClock({ wall: 1_000 })
+    await ordered.advance(2 ** 53)
+    ordered.setWall(1_000)
+    const log: string[] = []
+    ordered.clock.after(2, () => { log.push(`w@${ordered.clock.now()}`) })
+    ordered.clock.until(1_001, () => { log.push(`d@${ordered.clock.now()}`) })
+    await ordered.advance(2)
+    expect(log).toEqual(['d@1001', 'w@1002'])
+    expect(ordered.clock.now()).toBe(1_002)
+    ordered.close()
+
+    const aligned = new TestClock({ wall: 1_000 })
+    await aligned.advance(2 ** 53)
+    aligned.setWall(1_000)
+    const startElapsed = aligned.elapsed()
+    for (let i = 0; i < 10; i++) {
+      aligned.clock.until(aligned.clock.now() + 0.25, () => {})
+      expect(await aligned.next()).toBe(true)
+    }
+    expect(aligned.clock.now()).toBe(1_002.5)
+    expect(aligned.elapsed() - startElapsed).toBe(2)
+    aligned.close()
   })
 
   it('leaves no deadline waiting that the wall time has reached once advance resolves, whatever the sums round to', async () => {
@@ -740,7 +775,8 @@ describe('TestClock (@apackdev/clock/testing)', () => {
     expect(testClock.clock.now()).toBe(time + 1)
     testClock.close()
 
-    // The wall time set meanwhile, the sum worked out before it is one for another time of day, and reaches nothing.
+    // The wall time set meanwhile, the sum worked out before it is one for another time of day, and reaches nothing,
+    // while the rest of the advance still finishes at the exact requested monotonic and wall timestamps.
     const set = await start()
     let ran = false
     set.testClock.clock.after(0.1, () => { set.testClock.setWall(wall) })
@@ -748,7 +784,25 @@ describe('TestClock (@apackdev/clock/testing)', () => {
     await set.testClock.advance(0.2)
     expect(ran).toBe(false)
     expect(set.testClock.waiting()).toBe(1)
+    expect(set.testClock.elapsed()).toBeCloseTo(0.3, 12)
+    expect(set.testClock.clock.now()).toBeGreaterThanOrEqual(wall + 0.1)
     set.testClock.close()
+
+    // Mid-advance setWall preserves the remaining duration cleanly.
+    const mid = new TestClock({ wall: 1_000 })
+    const midLog: string[] = []
+    mid.clock.after(10, () => {
+      midLog.push(`set@${mid.elapsed()}`)
+      mid.setWall(5_000)
+      mid.clock.until(5_090, () => { midLog.push(`d@${mid.clock.now()}/${mid.elapsed()}`) })
+      mid.clock.until(5_091, () => { midLog.push('late') })
+    })
+    await mid.advance(100)
+    expect(midLog).toEqual(['set@10', 'd@5090/100'])
+    expect(mid.elapsed()).toBe(100)
+    expect(mid.clock.now()).toBe(5_090)
+    expect(mid.waiting()).toBe(1)
+    mid.close()
   })
 
   it('keeps the wall time to what has passed, however small the steps', async () => {
@@ -829,6 +883,10 @@ describe('TestClock (@apackdev/clock/testing)', () => {
     clock.until(1_050, note('d'))
     clock.after(20, note('w'))
     testClock.suspend()
+    // Suspended next() must not advance virtual time via a disarmed timer handle.
+    expect(await testClock.next()).toBe(false)
+    expect(testClock.elapsed()).toBe(0)
+    expect(clock.now()).toBe(1_000)
     await testClock.advance(100)
     expect(await testClock.next()).toBe(false)
     await testClock.drain()

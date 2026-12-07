@@ -36,11 +36,11 @@ const run = (seed: number, steps: number): { ran: number; deadlines: number; hop
   /** The latest finite time of day the clock has read: what it says the time is, and what a deadline is due by. */
   let seen: number | undefined
   /**
-   * What the clock read of the time of day last, and what it had read and seen, and how many things had been asked
-   * for, when it set the timer that is set.
+   * What the clock read of the time of day last, and what it had read and seen, what `monotonic()` read, and how many
+   * things had been asked for, when it set the timer that is set.
    */
   let read = Number.NaN
-  let armed = { read: Number.NaN, seen: undefined as number | undefined, asked: 0 }
+  let armed = { read: Number.NaN, seen: undefined as number | undefined, mono: 0, asked: 0 }
   const sources: ClockSources = {
     ...at.sources,
     wall: () => {
@@ -49,7 +49,7 @@ const run = (seed: number, steps: number): { ran: number; deadlines: number; hop
       return read
     },
     timer: (ms, run) => {
-      armed = { read, seen, asked: things.length }
+      armed = { read, seen, mono: clock.monotonic(), asked: things.length }
       return at.sources.timer(ms, run)
     },
   }
@@ -119,10 +119,16 @@ const run = (seed: number, steps: number): { ran: number; deadlines: number; hop
    * after. The clock is not asked: it is `until` that looks.
    */
   const askUntil = (from: number): void => {
-    const thing: Thing = { id: things.length, kind: 'deadline', due: (broken ? seen! : Math.max(seen!, wall)) + from, state: 'waits', off: () => {} }
+    if (seen === undefined && broken) {
+      let threwRange = false
+      try { clock.until(0, () => {}) } catch (error) { threwRange = error instanceof RangeError }
+      holds(threwRange, 'until() with no time of day read yet must throw RangeError')
+      return
+    }
+    const thing: Thing = { id: things.length, kind: 'deadline', due: (broken ? seen! : Math.max(seen ?? wall, wall)) + from, state: 'waits', off: () => {} }
     things.push(thing)
     thing.off = clock.until(thing.due, ran(thing))
-    thing.known = seen!
+    thing.known = Number.isFinite(read) ? read : seen!
   }
   /** A turn of the spec's own: what it does is not what a clock ran. */
   const turn = (what: string, go: () => void): void => {
@@ -155,11 +161,22 @@ const run = (seed: number, steps: number): { ran: number; deadlines: number; hop
       holds(at.timers.length === (next ? 1 : 0), `${at.timers.length} timers are set with ${live.length} things waiting`)
       const timer = at.timers[0]
       if (timer) {
-        // The first of each kind is all the timer is for: what is behind it is due no sooner.
+        // The first of each kind is all the timer is for: what is behind it is due no sooner. Where monotonic time
+        // ticked without firing the timer, the timer's original `ms` was computed against `armed.mono`.
         const firsts = [firstOf('wait'), firstOf('deadline')].filter((thing) => thing !== undefined)
-        const lefts = firsts.map((thing) => thing.kind === 'wait' ? thing.due - mono : thing.due - (thing.id >= armed.asked ? thing.known! : Number.isFinite(armed.read) ? armed.read : armed.seen!))
+        const lefts = firsts.map((thing) => thing.kind === 'wait'
+          ? thing.due - armed.mono
+          : thing.due - (thing.id >= armed.asked ? thing.known! : Number.isFinite(armed.read) ? armed.read : armed.seen!))
         const expectedDelay = Math.min(Math.ceil(Math.min(...lefts)), MAX_TIMER_MS)
-        holds(timer.ms === expectedDelay, `the timer is for ${timer.ms}, expected ${expectedDelay}`)
+        const coveredNewHead = firsts.some((thing) => thing.id >= armed.asked)
+        if (mono === armed.mono && !coveredNewHead) {
+          holds(timer.ms === expectedDelay, `the timer is for ${timer.ms}, expected ${expectedDelay}`)
+        } else if (mono === armed.mono) {
+          holds(timer.ms <= expectedDelay, `the timer is for ${timer.ms}, late for ${expectedDelay}`)
+        } else {
+          const wait = firstOf('wait')
+          if (wait) holds(timer.at - at.mono <= Math.ceil(wait.due - mono), `timer remaining ${timer.at - at.mono} exceeds wait ${wait.due - mono}`)
+        }
       }
     } else {
       holds(at.timers.length === 0, 'a timer is set while something due waits for its turn')
@@ -167,6 +184,12 @@ const run = (seed: number, steps: number): { ran: number; deadlines: number; hop
   }
   /** Asks the clock the time: it says the latest it has been, and that is all it has seen of it. */
   const askTime = (): void => {
+    if (seen === undefined && broken) {
+      let threwRange = false
+      try { clock.now() } catch (error) { threwRange = error instanceof RangeError }
+      holds(threwRange, 'now() with no time of day read yet must throw RangeError')
+      return
+    }
     const said = clock.now()
     holds(said === seen, `the time is said to be ${said}, and the clock has seen ${seen}`)
     holds(said >= lastSaid, `the time went back from ${lastSaid} to ${said}`)
@@ -188,12 +211,18 @@ const run = (seed: number, steps: number): { ran: number; deadlines: number; hop
     at.wall = broken ? random.pick([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) : wall
   }
 
-  // As it starts: nothing waits, and the clock has seen the time of day once.
+  // As it starts: nothing waits, and the clock has not read the time of day yet (so `until` may be first to look).
   check()
-  askTime()
   for (let step = 0; step < steps; step++) {
-    const what = random.int(19)
-    if (what >= 17) {
+    const what = random.int(20)
+    if (what === 19) {
+      // Advance monotonic time partway through an armed timer without firing it, exercising remaining-budget checks.
+      const timer = at.timers[0]
+      if (timer && timer.at - at.mono > 1) {
+        const dt = Math.min(Math.floor((timer.at - at.mono) / 2), 1_000)
+        if (dt > 0) turn(`ticked ${dt} without waking`, () => { at.mono += dt; if (random.int(2)) setWall(wall + dt, broken) })
+      }
+    } else if (what >= 17) {
       turn('asked the time', () => { askTime() })
     } else if (what >= 13) {
       if (what < 16) {

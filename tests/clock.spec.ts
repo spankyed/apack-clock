@@ -580,11 +580,15 @@ describe('what runs at a time of day', () => {
     at.wake()
     expect(ran).toEqual(['a'])
     expect(at.set).toEqual([MAX_TIMER_MS, MAX_TIMER_MS, 500])
-    // As far apart as two times can be: how long is left is more than a number holds, and a hop is still a hop.
+    // As far apart as two times can be: how long is left is more than a number holds, and a hop is still a hop,
+    // cleared cleanly when called off.
     at.wall = -Number.MAX_VALUE
-    clock.until(Number.MAX_VALUE, note('never'))
+    const offNever = clock.until(Number.MAX_VALUE, note('never'))
     expect(at.timers.map((timer) => timer.ms)).toEqual([MAX_TIMER_MS])
     expect(controller.waiting()).toBe(1)
+    offNever()
+    expect(controller.waiting()).toBe(0)
+    expect(at.timers).toEqual([])
   })
 
   it('throws for what is not a finite time, or before the time of day has been read, and sets nothing', () => {
@@ -699,6 +703,29 @@ describe('a wait and a deadline together', () => {
     expect(second.at.set).toEqual([100])
     second.clock.after(99, second.note('w4'))
     expect(second.at.set).toEqual([100, 99])
+
+    // Elapsed monotonic time shrinks what is left on the armed timer: a new head of the other kind still behind what
+    // remains leaves the timer alone, while one sooner than what remains (or due now) sees to it.
+    const elapsed = made()
+    elapsed.clock.after(100, elapsed.note('w'))
+    elapsed.at.mono = 90
+    elapsed.at.wall += 90
+    const offBehind = elapsed.clock.until(elapsed.at.wall + 50, elapsed.note('behind'))
+    offBehind()
+    elapsed.clock.until(elapsed.at.wall + 10, elapsed.note('tied'))()
+    expect(elapsed.at.set).toEqual([100])
+    elapsed.clock.until(elapsed.at.wall + 9, elapsed.note('sooner'))
+    expect(elapsed.at.set).toEqual([100, 9])
+
+    // Once the armed timer is already overdue (remaining <= 0), asking for something due now still schedules a turn.
+    const overdue = made()
+    overdue.clock.until(1_000_010, overdue.note('d'))
+    overdue.at.mono = 20
+    overdue.clock.after(0, overdue.note('now'))
+    expect(overdue.at.timers).toEqual([])
+    expect(overdue.at.turns).toBe(1)
+    overdue.at.settle()
+    expect(overdue.ran).toEqual(['now'])
   })
 
   it('sets the timer again, as something is called off, only where it was what the timer was set for', () => {
@@ -861,6 +888,116 @@ describe('setting the time of day', () => {
     at.settle()
     expect(ran).toEqual(['a'])
     expect(at.timers.map((timer) => timer.ms)).toEqual([1])
+  })
+
+  it('arms at most one timer in a single until() even when the time of day jumped forward toward an existing deadline', () => {
+    const { at, clock, note } = made()
+    clock.until(1_000_000 + 3_600_000, note('a'))
+    expect(at.set).toEqual([3_600_000])
+    // Wall jumps forward to 10s before `a`, and caller asks for an earlier deadline `b` (5s away): one timer (5s), no throwaway 10s timer.
+    at.wall = 1_000_000 + 3_590_000
+    clock.until(1_000_000 + 3_595_000, note('b'))
+    expect(at.set).toEqual([3_600_000, 5_000])
+    expect(at.timers.map((timer) => timer.ms)).toEqual([5_000])
+  })
+
+  it('tracks remaining timer budget by monotonic difference so large monotonic origins neither churn nor miss forward jumps', () => {
+    // At 2**60 (ULP = 256 ms), adding `ms` to `monotonic()` rounds 150 up to 256 and 100 down to 0.
+    const churn = made()
+    churn.at.mono = 2 ** 60
+    churn.clock.until(1_000_150, churn.note('a'))
+    for (let i = 0; i < 5; i++) churn.clock.now()
+    expect(churn.at.set).toEqual([150])
+
+    const miss = made()
+    miss.at.mono = 2 ** 60
+    miss.clock.until(1_000_100, miss.note('a'))
+    miss.at.wall = 1_000_090
+    miss.clock.now()
+    expect(miss.at.set).toEqual([100, 10])
+  })
+
+  it('reads monotonic() and wall() at most once per scheduling, wake, or covered-now operation', () => {
+    const at = world()
+    let monoReads = 0
+    let wallReads = 0
+    const controller = new ClockController({
+      ...at.sources,
+      monotonic: () => { monoReads++; return at.sources.monotonic() },
+      wall: () => { wallReads++; return at.sources.wall() },
+    })
+    const { clock } = controller
+
+    // Head-changing after() reads monotonic() once and never reads wall().
+    clock.after(100, () => {})
+    expect([monoReads, wallReads]).toEqual([1, 0])
+
+    // Head-changing until() at or behind armed.ms reads wall() once and does not read monotonic().
+    monoReads = 0; wallReads = 0
+    clock.until(1_000_500, () => {})
+    clock.until(1_000_100, () => {})
+    expect([monoReads, wallReads]).toEqual([0, 2])
+
+    // Head-changing after() at a non-zero monotonic reading also reads monotonic() once when checking covered().
+    const coveredMono = world()
+    let coveredMonoReads = 0
+    const coveredController = new ClockController({
+      ...coveredMono.sources,
+      monotonic: () => { coveredMonoReads++; return coveredMono.sources.monotonic() },
+    })
+    coveredController.clock.until(1_000_050, () => {})
+    coveredMono.mono = 10
+    coveredMonoReads = 0
+    coveredController.clock.after(45, () => {})
+    expect(coveredMonoReads).toBe(1)
+    expect(coveredMono.set).toEqual([50])
+    coveredController.close()
+
+    // Non-head fractional waits and deadlines behind a rounded-up head do not re-arm the timer.
+    const frac = made()
+    frac.clock.after(10.1, () => {})
+    frac.clock.after(10.5, () => {})
+    expect(frac.at.set).toEqual([11])
+    const fracD = made()
+    fracD.clock.until(1_000_010.1, () => {})
+    fracD.clock.until(1_000_010.5, () => {})
+    expect(fracD.at.set).toEqual([11])
+
+    // When wall was set back, a new deadline head whose distance by wall exceeds armed.ms does not churn the timer.
+    const setBack = made()
+    setBack.clock.now()
+    setBack.clock.after(100, () => {})
+    setBack.at.wall = 500_000
+    setBack.clock.until(1_000_050, () => {})
+    expect(setBack.at.set).toEqual([100])
+
+    // now() with deadline further off than armed.ms reads wall() once and skips monotonic().
+    monoReads = 0; wallReads = 0
+    clock.now()
+    expect([monoReads, wallReads]).toEqual([0, 1])
+
+    // Head-changing until() that arms reads wall() once (and monotonic() once for armedAt).
+    monoReads = 0; wallReads = 0
+    clock.until(1_000_050, () => {})
+    expect([monoReads, wallReads]).toEqual([1, 1])
+
+    // Early wake in next() -> arm() reads each source at most once.
+    monoReads = 0; wallReads = 0
+    at.wake(-10)
+    expect([monoReads, wallReads]).toEqual([1, 1])
+
+    // Re-arming now() reads wall() once.
+    monoReads = 0; wallReads = 0
+    at.wall = 1_000_045
+    clock.now()
+    expect(wallReads).toBe(1)
+
+    // Resume reads monotonic() once even with a wait queued.
+    controller.suspend()
+    monoReads = 0; wallReads = 0
+    controller.resume()
+    expect(monoReads).toBe(1)
+    controller.close()
   })
 
   it('sets its timer by what the time of day reads once it is set back, and not by what it last said', () => {
