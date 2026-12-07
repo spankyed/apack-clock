@@ -4,8 +4,8 @@
 import { describe, expect, it } from 'vitest'
 import { ClockController as DefaultClockController } from '../../src/index.ts'
 import { TestClock as DefaultTestClock } from '../../src/testing.ts'
-import { ClockController as DeadlineClockController } from '../../src/deadline-clock-index.ts'
-import { TestClock as DeadlineTestClock } from '../../src/deadline-clock-testing.ts'
+import { ClockController as DeadlineClockController } from '../../src/deadline-clock/index.ts'
+import { TestClock as DeadlineTestClock } from '../../src/deadline-clock/testing.ts'
 
 /** Deterministic Mulberry32 PRNG. */
 const prng = (seed: number): (() => number) => {

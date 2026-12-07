@@ -6,4 +6,4 @@ export {
   type Clock,
   type ClockSleepOptions,
   type ClockSources,
-} from './exact-clock.ts'
+} from './clock.ts'

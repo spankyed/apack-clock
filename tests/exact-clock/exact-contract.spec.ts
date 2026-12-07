@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { ClockController } from '../../src/exact-clock.ts'
-import { exactMonotonicSources, exactToFloat, exactToFloor, floatToExact } from '../../src/exact.ts'
-import { TestClock, type TestClockOptions } from '../../src/exact-clock-testing.ts'
+import { ClockController } from '../../src/exact-clock/clock.ts'
+import { exactMonotonicSources, exactToFloat, exactToFloor, floatToExact } from '../../src/exact-clock/exact.ts'
+import { TestClock, type TestClockOptions } from '../../src/exact-clock/testing.ts'
 
 /** These cases specify observable behavior, independently of heap layout and virtual event selection. */
 const withTestClock = async <T>(work: (clock: TestClock) => Promise<T>, options: TestClockOptions = {}): Promise<T> => {

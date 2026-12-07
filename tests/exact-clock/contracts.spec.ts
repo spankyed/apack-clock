@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ClockController, MAX_TIMER_MS, type ClockSources } from '../../src/exact-clock-index.ts'
+import { ClockController, MAX_TIMER_MS, type ClockSources } from '../../src/exact-clock/index.ts'
 import { checkedSources, SourceContractError } from '../support/checked-sources.ts'
 
 const validSources = (): ClockSources => ({
