@@ -2,8 +2,9 @@
 //
 // Wraps the real `ClockController` through `ClockSources` rather than reimplementing a second clock, so tests
 // exercise production semantics (monotonic clamping, `AbortSignal`, `ClockClosedError`, one-callback-per-turn
-// isolation, `suspend`/`resume`, and deadlines held to the time of day) with zero drift and O(1) direct jumps to what
-// is due next.
+// isolation, `suspend`/`resume`, and deadlines held to the time of day) with O(1) direct jumps to what is due next.
+// The wall time is what it was last set to and what has passed on virtual monotonic time since, worked out afresh at
+// each reading, so it does not drift from `elapsed()` however small the steps.
 import { ClockController, clockInternals, type Clock } from './clock.ts'
 
 export interface TestClockOptions {
@@ -48,20 +49,21 @@ export class TestClock {
   /**
    * Advances both virtual monotonic and wall time by finite non-negative `ms`, jumping event-by-event across due
    * callbacks (including fractional and multi-decade waits, and deadlines the wall time reaches on the way) and
-   * flushing microtasks after every callback.
+   * flushing microtasks after every callback. Once it resolves, no deadline the wall time has reached is left waiting,
+   * and none for a time up to what the wall time read as it began and `ms` (`until(now() + ms)` has run).
    * Throws `RangeError` if `ms` is invalid, `elapsed() + ms` overflows, or `maxSteps` is exceeded.
    * If a callback throws, advancement stops at that callback's timestamp and the error rejects this promise.
    */
   readonly advance: (ms: number) => Promise<void>
   /**
    * Runs the next due callback (advancing virtual monotonic and wall time, skipping cancelled turns) and flushes
-   * microtasks. Returns `false` when idle, suspended, or closed, or where all that waits is a deadline and the wall
-   * time is not finite; rejects with `RangeError` past `Number.MAX_VALUE`.
+   * microtasks. Returns `false` when idle, suspended, or closed, or where all that waits is a deadline that is not
+   * yet due and the wall time is not finite; rejects with `RangeError` past `Number.MAX_VALUE`.
    */
   readonly next: () => Promise<boolean>
   /**
-   * Runs all due callbacks in order, flushing microtasks after each. A deadline is left waiting where the wall time
-   * is not finite, since advancing reaches no time of day from there.
+   * Runs all due callbacks in order, flushing microtasks after each. A deadline that is not yet due is left waiting
+   * where the wall time is not finite, since advancing reaches no time of day from there.
    * Rejects with `RangeError` if callbacks exceed `maxSteps` or a deadline exceeds `Number.MAX_VALUE`.
    */
   readonly drain: () => Promise<void>
@@ -78,10 +80,21 @@ export class TestClock {
     }
 
     let mono = 0
-    let wall = toWall(options.wall ?? 0)
-    if (!Number.isFinite(wall)) {
-      throw new RangeError(`TestClock expects wall to be finite, and was given ${String(wall)}`)
+    /** The wall time as it was last set, or as the deadline last stepped to left it. */
+    let wallBase = toWall(options.wall ?? 0)
+    if (!Number.isFinite(wallBase)) {
+      throw new RangeError(`TestClock expects wall to be finite, and was given ${String(wallBase)}`)
     }
+    /** The virtual monotonic time at which the wall time was `wallBase`. */
+    let wallSetAt = 0
+    /** The wall time once virtual monotonic time is `at`: what it was set to, and what has passed since. */
+    const wallAt = (at: number): number => wallBase + (at - wallSetAt)
+    /**
+     * The wall time the `advance` under way was asked to reach: what the wall time read as it began, and how long it
+     * was asked for, added as its caller adds them for `until(now() + ms)`. That sum may round to a little past what
+     * the wall time reads once as long has passed. Not a number once the wall time is set meanwhile.
+     */
+    let asked = Number.NaN
     let armed: (() => void) | undefined
     let pendingTurn: (() => void) | undefined
     let stepping = false
@@ -119,7 +132,7 @@ export class TestClock {
 
     const controller = new ClockController({
       monotonic: () => mono,
-      wall: () => wall,
+      wall: () => wallAt(mono),
       timer: (_ms, run) => {
         armed = run
         return () => { armed = undefined }
@@ -130,7 +143,10 @@ export class TestClock {
     })
     const internal = clockInternals.get(controller)!
 
-    /** The raw monotonic reading at which a wait due at `due` on the active timeline may run. */
+    /**
+     * The raw monotonic reading at which a wait due at `due` on the active timeline may run. Not a number where
+     * `due` is not one.
+     */
     const rawDue = (due: number): number => {
       const base = internal.activeBase()
       const anchor = internal.resumeAnchor()
@@ -140,19 +156,38 @@ export class TestClock {
     }
 
     /**
-     * The raw monotonic reading at which what waits next may run, and the deadline reached by then where it is one.
-     * A deadline is reached when the wall time gets to it, which advancing does at the pace of monotonic time, and at
-     * once where the wall time was set past it. Where the wall time is not finite no advancing reaches it, and where
-     * no deadline waits there is none to reach: either way that is not a number, which is no later than any limit and
-     * first of nothing.
+     * The virtual moment at which the wall time reads `deadline` or later: now where it does already, and otherwise
+     * as far on as the wall time has to go. Not a number where the wall time is not finite, since no advancing
+     * reaches a time of day from there, nor where `deadline` is not one.
      */
-    const nextWake = (): { readonly at: number; readonly deadline?: number | undefined } => {
-      const due = internal.nextDue()
-      const deadline = internal.nextDeadline()
-      const deadlineAt = Number.isFinite(wall) ? mono + Math.max(0, (deadline ?? Number.NaN) - wall) : Number.NaN
-      if (due === undefined) return { at: deadlineAt, deadline }
-      const waitAt = rawDue(due)
-      return deadlineAt <= waitAt ? { at: deadlineAt, deadline } : { at: waitAt }
+    const reachAt = (deadline: number): number => {
+      if (!Number.isFinite(wallAt(mono))) return Number.NaN
+      let at = Math.max(mono, wallSetAt + (deadline - wallBase))
+      while (wallAt(at) < deadline) at = nextUpPositive(at)
+      return at
+    }
+
+    /**
+     * The virtual moment, no later than `limit` where it can be, at which what waits next may run, and the deadline
+     * reached by then where it is one. Not a number where nothing waits that advancing reaches.
+     *
+     * Where no wait waits, or no deadline, its moment is not a number: every comparison with one is false, so it is
+     * never the sooner of two and never within a limit.
+     *
+     * A deadline is due at once where the clock has said its time already, whatever the wall time reads now.
+     * Otherwise it is reached when the wall time gets to it, and that is by `limit` wherever the wall time reads its
+     * time by then, or was asked to: a sum of the wall time and what has passed may round up to it a little before
+     * the moment worked out for it, and the sum an `advance` was asked to reach may round to a little past what the
+     * wall time reads at its end.
+     */
+    const nextWake = (limit: number): { readonly at: number; readonly deadline?: number | undefined } => {
+      const waitAt = rawDue(internal.nextDue() ?? Number.NaN)
+      const deadline = internal.nextDeadline() ?? Number.NaN
+      if (deadline <= internal.said()!) return { at: mono, deadline }
+      const reached = reachAt(deadline)
+      const byLimit = wallAt(limit) >= deadline || asked >= deadline
+      const deadlineAt = byLimit ? Math.min(limit, reached) : reached
+      return deadlineAt <= waitAt || Number.isNaN(waitAt) ? { at: deadlineAt, deadline } : { at: waitAt }
     }
 
     const stepOne = (limit: number): boolean => {
@@ -165,17 +200,20 @@ export class TestClock {
       if (armed) {
         // Jump straight to the exact moment in O(1): fractional waits fire at their exact deadline, and extreme
         // durations never stall or spin through intermediate `MAX_TIMER_MS` hops.
-        const wake = nextWake()
+        const wake = nextWake(limit)
         if (wake.at <= limit) {
           if (!Number.isFinite(wake.at)) {
             throw new RangeError('TestClock cannot advance to a deadline beyond Number.MAX_VALUE')
           }
           const run = armed
           armed = undefined
-          wall += wake.at - mono
-          // Exactly its time, whatever the sum rounded to: short of it, the deadline would not be due, and where the
-          // step is too small to move the sum at all, no later step would get there either.
-          if (wake.deadline !== undefined) wall = Math.max(wall, wake.deadline)
+          // Stepping to a deadline, the wall time is exactly its time from there on, whatever the sum rounds to: a
+          // wait due at the same moment is then due as long, and the two run in the order they were asked. Where
+          // the wall time was set past the deadline, it stays where it was set.
+          if (wake.deadline !== undefined) {
+            wallBase = Math.max(wallAt(mono), wake.deadline)
+            wallSetAt = wake.at
+          }
           mono = wake.at
           run()
           return true
@@ -184,7 +222,7 @@ export class TestClock {
       return false
     }
 
-    const hasWorkUpTo = (limit: number): boolean => !internal.suspended() && nextWake().at <= limit
+    const hasWorkUpTo = (limit: number): boolean => !internal.suspended() && nextWake(limit).at <= limit
 
     const guard = async <T>(work: () => Promise<T>): Promise<T> => {
       if (stepping) throw new Error('TestClock is already stepping; await the previous advance, next, or drain call first')
@@ -231,10 +269,9 @@ export class TestClock {
       if (!Number.isFinite(target)) {
         throw new RangeError(`TestClock.advance(${String(ms)}) would overflow virtual monotonic time`)
       }
+      asked = wallAt(mono) + ms
       await runUntil(target, `advance(${ms})`)
-      const remaining = target - mono
       mono = target
-      wall += remaining
     })
     this.next = () => guard(async () => {
       await flush()
@@ -248,6 +285,10 @@ export class TestClock {
       return false
     })
     this.drain = () => guard(() => runUntil(Number.POSITIVE_INFINITY, 'drain()'))
-    this.setWall = (next) => { wall = toWall(next) }
+    this.setWall = (next) => {
+      wallBase = toWall(next)
+      wallSetAt = mono
+      asked = Number.NaN
+    }
   }
 }

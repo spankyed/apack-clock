@@ -677,6 +677,67 @@ describe('a wait and a deadline together', () => {
     second.at.settle()
     expect(second.ran).toEqual(['d', 'w'])
   })
+
+  it('leaves the timer as it is for a new first of either kind that is due no sooner than the timer wakes', () => {
+    const first = made()
+    first.clock.after(100, first.note('w'))
+    // The first deadline, and then a new first: both later than the wait the timer is for.
+    first.clock.until(1_000_500, first.note('d'))
+    first.clock.until(1_000_400, first.note('d2'))
+    // As far off as the wait: the timer wakes in time for both.
+    first.clock.until(1_000_100, first.note('d3'))
+    expect(first.at.set).toEqual([100])
+    // Sooner than the wait: the timer is set for it.
+    first.clock.until(1_000_099, first.note('d4'))
+    expect(first.at.set).toEqual([100, 99])
+
+    const second = made()
+    second.clock.until(1_000_100, second.note('d'))
+    second.clock.after(500, second.note('w'))
+    second.clock.after(400, second.note('w2'))
+    second.clock.after(100, second.note('w3'))
+    expect(second.at.set).toEqual([100])
+    second.clock.after(99, second.note('w4'))
+    expect(second.at.set).toEqual([100, 99])
+  })
+
+  it('sets the timer again, as something is called off, only where it was what the timer was set for', () => {
+    // The timer is for the wait: calling off the first deadline leaves it, and calling off the wait sets it again.
+    const first = made()
+    const offWait = first.clock.after(100, first.note('w'))
+    const offDeadline = first.clock.until(1_000_500, first.note('d'))
+    offDeadline()
+    expect(first.at.set).toEqual([100])
+    first.clock.until(1_000_500, first.note('d2'))
+    offWait()
+    expect(first.at.set).toEqual([100, 500])
+
+    // The timer is for the deadline: calling off the first wait leaves it, and calling off the deadline sets it again.
+    const second = made()
+    const offSecondDeadline = second.clock.until(1_000_100, second.note('d'))
+    second.clock.after(500, second.note('w'))()
+    expect(second.at.set).toEqual([100])
+    second.clock.after(500, second.note('w2'))
+    offSecondDeadline()
+    expect(second.at.set).toEqual([100, 500])
+
+    // The timer is set with a wait and a deadline as far off as each other: it wakes in time for the wait with the
+    // deadline called off, and is set again with the wait called off.
+    const third = made()
+    third.clock.after(50, third.note('x'))
+    const offTiedDeadline = third.clock.until(1_000_100, third.note('d'))
+    const offTiedWait = third.clock.after(100, third.note('w'))
+    third.at.wall += 50
+    third.at.wake()
+    expect(third.ran).toEqual(['x'])
+    expect(third.at.set).toEqual([50, 50])
+    offTiedDeadline()
+    expect(third.at.set).toEqual([50, 50])
+    third.clock.until(1_000_100, third.note('d2'))
+    expect(third.at.set).toEqual([50, 50])
+    offTiedWait()
+    expect(third.at.set).toEqual([50, 50, 50])
+  })
 })
 
 describe('setting the time of day', () => {
@@ -694,16 +755,10 @@ describe('setting the time of day', () => {
     expect(ran).toEqual(['d', 'w'])
   })
 
-  it('sees to a deadline the time of day was set past where it is asked the time, and touches no timer otherwise', () => {
+  it('sees to a deadline the time of day was set past where it is asked the time, with one turn', () => {
     const { at, ran, clock, note } = made()
     clock.until(1_000_000 + 3_600_000, note('d'))
     expect(at.set).toEqual([3_600_000])
-    // Asked the time with nothing due: the timer is left as it is.
-    at.wall = 1_000_000 + 3_599_999
-    expect(clock.now()).toBe(1_000_000 + 3_599_999)
-    expect(at.set).toEqual([3_600_000])
-    expect(at.timers).toHaveLength(1)
-    expect(at.turns).toBe(0)
     // Asked the time once it is the deadline's: a turn is asked for in place of the timer, and once.
     at.wall = 1_000_000 + 3_600_000
     expect(clock.now()).toBe(1_000_000 + 3_600_000)
@@ -714,6 +769,98 @@ describe('setting the time of day', () => {
     expect(ran).toEqual([])
     at.settle()
     expect(ran).toEqual(['d'])
+  })
+
+  it('sets its timer again where it is asked the time with the time of day set forward, short of a deadline', () => {
+    const { at, ran, clock, note } = made()
+    clock.until(1_000_000 + 3_600_000, note('d'))
+    expect(at.set).toEqual([3_600_000])
+    // Set forward to a second short of it. Asked the time, the clock sets its timer for the second that is left.
+    at.wall = 1_000_000 + 3_599_000
+    expect(clock.now()).toBe(1_000_000 + 3_599_000)
+    expect(at.set).toEqual([3_600_000, 1_000])
+    expect(at.timers.map((timer) => timer.ms)).toEqual([1_000])
+    expect(at.turns).toBe(0)
+    at.wall += 1_000
+    at.wake()
+    expect(ran).toEqual(['d'])
+    expect(at.mono).toBe(1_000)
+  })
+
+  it('leaves its timer alone where it is asked the time with the time of day gone on as the count has, or set by less than a timer tells', () => {
+    const { at, clock, note } = made()
+    clock.until(1_000_000 + 3_600_000, note('d'))
+    // Half an hour passes, on the count and on the time of day alike.
+    at.mono += 1_800_000
+    at.wall += 1_800_000
+    clock.now()
+    expect(at.set).toEqual([3_600_000])
+    // Set forward by one: the timer would wake one after the deadline is due, which is within what a timer set in
+    // whole milliseconds by a time of day read in whole milliseconds does anyway.
+    at.wall += 1
+    clock.now()
+    expect(at.set).toEqual([3_600_000])
+    // By two: it is set again, for what is left.
+    at.wall += 1
+    clock.now()
+    expect(at.set).toEqual([3_600_000, 1_799_998])
+    // Set back, the timer wakes early, which runs nothing: it is left.
+    at.wall -= 500
+    clock.now()
+    expect(at.set).toHaveLength(2)
+    // And where the time of day reads as no time, there is nothing to set it by.
+    for (const none of [Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NaN]) {
+      at.wall = none
+      clock.now()
+    }
+    expect(at.set).toHaveLength(2)
+    expect(at.timers).toHaveLength(1)
+  })
+
+  it('sets its timer again for a deadline further off than a timer goes, once the time of day is set to within reach of it', () => {
+    const { at, ran, clock, note } = made()
+    clock.until(1_000_000 + MAX_TIMER_MS + 36_000_000, note('far'))
+    expect(at.set).toEqual([MAX_TIMER_MS])
+    // Set forward to an hour short of it.
+    at.wall = 1_000_000 + MAX_TIMER_MS + 32_400_000
+    clock.now()
+    expect(at.timers.map((timer) => timer.ms)).toEqual([3_600_000])
+    at.wall += 3_600_000
+    at.wake()
+    expect(ran).toEqual(['far'])
+  })
+
+  it('sets its timer for a deadline the time of day is set to before the wait the timer was for', () => {
+    const { at, ran, clock, note } = made()
+    clock.after(5_000, note('w'))
+    clock.until(1_000_000 + 3_600_000, note('d'))
+    expect(at.set).toEqual([5_000])
+    // Set forward until the deadline is as far off as the wait: the timer wakes in time for both.
+    at.wall = 1_000_000 + 3_595_000
+    clock.now()
+    expect(at.set).toEqual([5_000])
+    // And until it is a second off: the timer is set for it.
+    at.wall += 4_000
+    clock.now()
+    expect(at.timers.map((timer) => timer.ms)).toEqual([1_000])
+    at.wall += 1_000
+    at.wake()
+    expect(ran).toEqual(['d'])
+    // Four of the wait's five seconds are left.
+    expect(at.timers.map((timer) => timer.ms)).toEqual([4_000])
+  })
+
+  it('sees to a deadline the time of day was set past as another is asked for, though that one is not first', () => {
+    const { at, ran, clock, note } = made()
+    clock.until(1_000_000 + 3_600_000, note('a'))
+    // Set two hours forward, with the clock not having looked. It is `until` that looks.
+    at.wall += 7_200_000
+    clock.until(at.wall + 1, note('b'))
+    expect(at.timers).toEqual([])
+    expect(at.turns).toBe(1)
+    at.settle()
+    expect(ran).toEqual(['a'])
+    expect(at.timers.map((timer) => timer.ms)).toEqual([1])
   })
 
   it('sets its timer by what the time of day reads once it is set back, and not by what it last said', () => {

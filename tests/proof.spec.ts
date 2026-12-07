@@ -43,6 +43,8 @@ interface Thing {
   readonly waitMs: number
   readonly scheduledMono: number
   due: number
+  /** For a deadline, what the clock had seen of the time of day once it was asked for. */
+  known?: number
   state: 'waits' | 'ran' | 'off'
   off: () => void
 }
@@ -66,9 +68,12 @@ const replay = (actions: readonly Action[]): ReplayState => {
   const at = world()
   /** The latest finite time of day the clock has read: what it says the time is, and what a deadline is due by. */
   let seen: number | undefined
-  /** What the clock read of the time of day last, and what it had read and seen when it set the timer that is set. */
+  /**
+   * What the clock read of the time of day last, and as it set the timer that is set: what it had read and seen, how
+   * many things had been asked for, and which kind was first, a wait where both were as far off.
+   */
   let read = Number.NaN
-  let armed = { read: Number.NaN, seen: undefined as number | undefined }
+  let armed = { read: Number.NaN, seen: undefined as number | undefined, asked: 0, first: 'wait' as Thing['kind'] }
   const sources: ClockSources = {
     ...at.sources,
     wall: () => {
@@ -77,7 +82,11 @@ const replay = (actions: readonly Action[]): ReplayState => {
       return read
     },
     timer: (ms, run) => {
-      armed = { read, seen }
+      const wait = firstOf('wait')
+      const deadline = firstOf('deadline')
+      const byWall = Number.isFinite(read) ? read : seen!
+      const first = deadline && (!wait || deadline.due - byWall < wait.due - clock.monotonic()) ? 'deadline' : 'wait'
+      armed = { read, seen, asked: things.length, first }
       return at.sources.timer(ms, run)
     },
   }
@@ -123,7 +132,8 @@ const replay = (actions: readonly Action[]): ReplayState => {
       effect,
       waitMs,
       scheduledMono,
-      due: kind === 'wait' ? scheduledMono + waitMs : clock.now() + by,
+      // A deadline is for a time this far from what the clock will say once it looks. It is `until` that looks.
+      due: kind === 'wait' ? scheduledMono + waitMs : (broken ? seen! : Math.max(seen ?? wall, wall)) + by,
       state: 'waits',
       off: () => {},
     }
@@ -163,6 +173,7 @@ const replay = (actions: readonly Action[]): ReplayState => {
       }
     }
     thing.off = kind === 'wait' ? clock.after(by, run) : clock.until(thing.due, run)
+    thing.known = seen
   }
 
   const checkInvariants = (): void => {
@@ -183,12 +194,15 @@ const replay = (actions: readonly Action[]): ReplayState => {
     } else if (at.turns === 0) {
       // At rest: nothing the clock could know to be due is left waiting, and the timer is for the first of what is
       // not. A deadline's share of it is counted from what the time of day read as the timer was set, where it read
-      // as a time, and from what the clock had seen where it did not.
+      // as a time, and from what the clock had seen where it did not; and for a deadline asked for since, with the
+      // timer left as it was, from what the clock had seen as it was asked.
       holds(!next || left(next) > 0, `due item ${next?.id} left waiting with no turn`)
       holds(at.timers.length === (next ? 1 : 0), `timer count ${at.timers.length} disagrees with waits ${live.length}`)
       const timer = at.timers[0]
       if (timer) {
-        const lefts = live.map((thing) => thing.kind === 'wait' ? thing.due - mono : thing.due - (Number.isFinite(armed.read) ? armed.read : armed.seen!))
+        // The first of each kind is all the timer is for: what is behind it is due no sooner.
+        const firsts = [firstOf('wait'), firstOf('deadline')].filter((thing) => thing !== undefined)
+        const lefts = firsts.map((thing) => thing.kind === 'wait' ? thing.due - mono : thing.due - (thing.id >= armed.asked ? thing.known! : Number.isFinite(armed.read) ? armed.read : armed.seen!))
         const expected = Math.min(Math.ceil(Math.min(...lefts)), MAX_TIMER_MS)
         holds(timer.ms === expected, `the timer is for ${timer.ms}, expected ${expected}`)
       }
@@ -227,6 +241,14 @@ const replay = (actions: readonly Action[]): ReplayState => {
         let said: number | undefined
         try { said = clock.now() } catch (error) { holds(error instanceof RangeError, 'now() threw what is not a RangeError') }
         holds(said === seen, `the time is said to be ${said}, and the clock has seen ${seen}`)
+        // Asked the time, the clock is told all there is to tell of the time of day being set: its timer is not left
+        // to wake two milliseconds or more after the first deadline is due, as the time of day reads.
+        const timer = at.timers[0]
+        const deadline = firstOf('deadline')
+        if (timer && deadline && !broken) {
+          const late = timer.at - at.mono - (deadline.due - at.wall)
+          holds(late < 2, `asked the time, the timer is left to wake ${late} after ${deadline.id} is due`)
+        }
       })
     } else if (action.kind === 'cancel') {
       const target = things[action.slot]!
@@ -277,7 +299,8 @@ const replay = (actions: readonly Action[]): ReplayState => {
       closed ? 'C' : stopped !== undefined ? 'S' : 'R',
       `n=${things.length}`,
       `w=[${rel}]`,
-      `t=${at.timers[0]?.ms ?? -1}`,
+      // What the timer was set for is the clock's own to know: calling off the first of the other kind leaves it.
+      `t=${at.timers[0] ? `${at.timers[0].ms}${armed.first[0]}` : -1}`,
       `u=${at.turns}`,
       `s=${at.cancelled.length > 0 ? 1 : 0}`,
       `g=${seen === undefined ? '-' : wall - seen}`,

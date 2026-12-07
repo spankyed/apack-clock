@@ -12,8 +12,8 @@ public contract; this file holds internal design details, vocabulary, and contri
   re-exports only the public `@apackdev/clock` contract.
 - `src/testing.ts` is the deterministic testing driver (`@apackdev/clock/testing`): `TestClock`, wrapping
   `ClockController` via `ClockSources` (plus package-internal `clockInternals` for exact `O(1)` jumps to the next wait
-  or deadline and `maxSteps` dispatch counting) with `O(1)` driver state, async microtask-flushing
-  `advance()`/`next()`/`drain()`, `elapsed()`, `setWall()`, and `maxSteps` runaway protection.
+  or deadline, what the clock has `said`, and `maxSteps` dispatch counting) with `O(1)` driver state, async
+  microtask-flushing `advance()`/`next()`/`drain()`, `elapsed()`, `setWall()`, and `maxSteps` runaway protection.
 - `tests/clock.spec.ts` holds each guarantee in the README as a case. `tests/testing.spec.ts` covers `TestClock`
   stepping, sub-ms accuracy, direct `O(1)` jumps across multi-decade waits, deadlines reached at their exact wall time
   (and moved by `setWall`), microtask flushing, lifecycle forwarding, `maxSteps`, re-entrancy guards, `MessageChannel`
@@ -22,7 +22,8 @@ public contract; this file holds internal design details, vocabulary, and contri
   and re-entrant callbacks, up to 3 waits and deadlines together with the time of day set, and up to 2 for multi-hop and
   re-entrant deadlines) for both safety and liveness. `tests/model.spec.ts` runs 400 seeded random traces of waits and
   deadlines. Both watch what the clock reads of the time of day at the source, so a deadline is held to what the clock
-  could know without the spec asking the clock anything. `tests/contracts.spec.ts` and
+  could know without the spec asking the clock anything; asking it the time is a step of its own in both, being where
+  the clock learns that the time of day was set. `tests/contracts.spec.ts` and
   `tests/support/checked-sources.ts` enforce all four source contracts on every call. `tests/worker.spec.ts` and
   `tests/support/clock-worker.ts` verify dedicated Web Workers across Chromium, Firefox, and WebKit.
   `tests/support/world.ts` supplies controlled sources wrapped in `checkedSources`.
@@ -38,6 +39,10 @@ public contract; this file holds internal design details, vocabulary, and contri
   multiple `after()` / cancel edits inside one callback settle into at most one underlying timer call.
 - **Stale wakeup guard (`armed.token`):** every armed underlying timer carries a fresh object token so a cancelled
   timer firing late cannot disarm or leak a newer timer.
+- **A timer that wakes in time anyway is left alone (`armed.ms`, `armed.queue`):** a new first of either heap sets the
+  timer again only where it is due sooner than the timer was set for, and calling off the first of a heap only where
+  the timer was set for that heap. A wait and a deadline never set a timer for each other's sake while the other is
+  due first.
 - **Unified active monotonic timeline (`O(1)` `resume()`):** `after()`, `arm()`, `next()`, and `clock.monotonic()` all
   use `activeBase + ((suspended ?? from.monotonic()) - resumeAnchor)` with immutable `readonly due`, so `resume()`
   never walks or re-heapifies the heap and `clock.monotonic() >= entry.due` holds with zero float drift.
@@ -49,9 +54,19 @@ public contract; this file holds internal design details, vocabulary, and contri
 - **One count of asks for both heaps (`nextSeq`), and one rule for which heap runs (`next`):** whichever head has been
   due longer, each by its own clock, and the one asked first of two due as long. Within a heap the order is by `due`,
   never by how long is left, which rounds.
-- **`now()` sees to a deadline that is due:** the clock is not told when the time of day is set, so the one place it
-  reads `wall` outside a wake is also where a deadline set past is noticed. It asks for a turn only where the first
-  deadline is due, and touches no timer otherwise.
+- **`now()` sees to a deadline the time of day was set towards (`wakesLate`, `SET_AFTER_MS`):** the clock is not told
+  when the time of day is set, so where it is asked the time is where it finds out. It asks for a turn where the
+  first deadline is due, sets the timer again where the one set (`armed.wakeAt`) would wake `SET_AFTER_MS` or more
+  after the first deadline is due by `wall`, and touches no timer otherwise: with the time of day never set, a timer
+  set by it wakes less than that after, so asking the time sets none. `until` asks `now()`, so it does the same.
+- **`wall` is read in three places:** `now()` (and so `until`), a wake (`next`), and setting the timer while a
+  deadline waits (`deadlineLeft`), whichever of `after`, `until`, or calling one off set it.
+- **The testing driver's wall time is one sum (`wallAt`):** what it was last set to and what has passed on virtual
+  monotonic time since, added at each reading and never kept as a running total, which neither moves by steps too
+  small to add nor lands on a deadline it has reached. Stepping to a deadline makes the wall time exactly the
+  deadline's from there on, and `advance(ms)` reaches a deadline up to what the wall time read plus `ms` (`asked`),
+  which is what its caller worked out for `until(now() + ms)`. What is due at once is judged by `said`, as the clock
+  judges it, so `maxSteps` counts what the clock would go on running.
 
 ## Glossary (one voice)
 
@@ -82,7 +97,9 @@ Use these nine words consistently across `src/`, comments, specs, and docs:
   of day is set forward. Where a wait and a deadline are both due, how long each has been due is a length of time on
   its own clock, and the two lengths are what is compared.
 - **Nothing is polled.** The clock is not told when the time of day is set, and it does not look: a deadline set past
-  runs when the clock next reads `wall` anyway (a wake, `resume()`, `now()`).
+  runs when the clock next reads `wall` anyway (a wake, `resume()`, `now()`). The one wake that repeats with nothing
+  learned is for a deadline not yet due while `wall` reads no time: the timer is set by `said`, wakes, and is set
+  again for as long, since nothing else tells the clock that `wall` reads a time again.
 - **Everything it reads or is woken by is a `ClockSources` member**, so specs choose it. Nothing in `src/` reaches for
   a timer or the time except as the default of one.
 - **No dependencies at run time.** It runs in Node, browsers, and Web Workers from one source, with

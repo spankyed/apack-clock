@@ -2,7 +2,8 @@
 //   1. Snapshots `dist/`, rebuilds `dist/` cleanly from scratch, and asserts every emitted file matches byte-for-byte.
 //   2. Records and bounds raw and gzipped sizes of `dist/index.js`, `dist/testing.js`, and their `.d.ts` files.
 //   3. Verifies steady-state scheduler cost on `dist/index.js`: 1,000 non-head asks and cancels arm exactly 1 timer,
-//      for waits (`after`) and for deadlines (`until`) alike.
+//      for waits (`after`) and for deadlines (`until`) alike, and so do 1,000 asks and cancels that are each the
+//      first of their own kind while one of the other kind is due before them all.
 //
 //   npm run package:check
 import { execFileSync } from 'node:child_process'
@@ -44,10 +45,10 @@ const dtsBytes = fs.readFileSync(path.join(distDir, 'index.d.ts'))
 const clockDtsBytes = fs.readFileSync(path.join(distDir, 'clock.d.ts'))
 const testingDtsBytes = fs.readFileSync(path.join(distDir, 'testing.d.ts'))
 
-const MAX_JS_RAW = 17_500
-const MAX_JS_GZIP = 5_100
-const MAX_TESTING_JS_RAW = 11_000
-const MAX_TESTING_JS_GZIP = 3_500
+const MAX_JS_RAW = 19_300
+const MAX_JS_GZIP = 5_650
+const MAX_TESTING_JS_RAW = 13_700
+const MAX_TESTING_JS_GZIP = 4_200
 if (jsRaw > MAX_JS_RAW) throw new Error(`dist clock JS grew to ${jsRaw} B (limit ${MAX_JS_RAW} B)`)
 if (jsGzip > MAX_JS_GZIP) throw new Error(`dist clock JS gzip grew to ${jsGzip} B (limit ${MAX_JS_GZIP} B)`)
 if (testingJsBytes.length > MAX_TESTING_JS_RAW) throw new Error(`dist/testing.js grew to ${testingJsBytes.length} B (limit ${MAX_TESTING_JS_RAW} B)`)
@@ -72,19 +73,39 @@ head()
 if (armedCount !== 1) throw new Error(`Expected 1 armed timer across 1,000 non-head asks/cancels, saw ${armedCount}`)
 
 armedCount = 0
+cancels.length = 0
 const headDeadline = controller.clock.until(10, () => {})
 const startedDeadlines = performance.now()
 for (let i = 1; i <= 1_000; i++) cancels.push(controller.clock.until(10 + i, () => {}))
 for (let i = cancels.length - 1; i >= 0; i--) cancels[i]()
 const elapsedDeadlinesMs = performance.now() - startedDeadlines
-headDeadline()
-controller.close()
 if (armedCount !== 1) throw new Error(`Expected 1 armed timer across 1,000 non-head until asks/cancels, saw ${armedCount}`)
+
+// The deadline for 10 is still first of everything. Each wait asked now is the first of the waits, and called off
+// as the first of them, and none is due before the deadline: the timer set for the deadline stays as it is.
+cancels.length = 0
+const startedMixed = performance.now()
+for (let i = 0; i < 1_000; i++) cancels.push(controller.clock.after(2_000 - i, () => {}))
+for (let i = cancels.length - 1; i >= 0; i--) cancels[i]()
+headDeadline()
+if (armedCount !== 1) throw new Error(`Expected 1 armed timer across 1,000 first waits behind a deadline, saw ${armedCount}`)
+
+// The same the other way about: a wait first of everything, and each deadline the first of the deadlines.
+armedCount = 0
+cancels.length = 0
+const headWait = controller.clock.after(10, () => {})
+for (let i = 0; i < 1_000; i++) cancels.push(controller.clock.until(2_000 - i, () => {}))
+for (let i = cancels.length - 1; i >= 0; i--) cancels[i]()
+const elapsedMixedMs = performance.now() - startedMixed
+headWait()
+controller.close()
+if (armedCount !== 1) throw new Error(`Expected 1 armed timer across 1,000 first deadlines behind a wait, saw ${armedCount}`)
 
 console.log(
   `reproducible build verified (${first.size} files, sha256=${first.get('clock.js').slice(0, 12)}), ` +
   `clock=${jsRaw} B (${jsGzip} B gzip), dist/testing.js=${testingJsBytes.length} B (${testingJsGzip} B gzip), ` +
   `d.ts=${dtsBytes.length + clockDtsBytes.length + testingDtsBytes.length} B, ` +
   `1000 non-head asks+cancels=${elapsedMs.toFixed(2)} ms (1 armed timer), ` +
-  `1000 non-head until asks+cancels=${elapsedDeadlinesMs.toFixed(2)} ms (1 armed timer)`,
+  `1000 non-head until asks+cancels=${elapsedDeadlinesMs.toFixed(2)} ms (1 armed timer), ` +
+  `2x1000 first-of-kind asks+cancels behind the other kind=${elapsedMixedMs.toFixed(2)} ms (1 armed timer each)`,
 )

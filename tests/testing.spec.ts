@@ -597,45 +597,172 @@ describe('TestClock (@apackdev/clock/testing)', () => {
   })
 
   it('runs a wait and a deadline that fall on the same step in the order they were asked, at the exact time of each', async () => {
+    // A step whose length adds up to past the deadline: 0.1 + (1.1 - 1) is more than 0.2.
+    expect(0.1 + (1.1 - 1)).toBeGreaterThan(0.2)
+
+    for (const order of [['d', 'w'], ['w', 'd']] as const) {
+      const testClock = new TestClock({ wall: 0.1 })
+      const { clock } = testClock
+      await testClock.advance(1)
+      testClock.setWall(0.1)
+      const log: string[] = []
+      const ask = {
+        d: () => { clock.until(0.2, () => { log.push(`d@${clock.now()}/${testClock.elapsed()}`) }) },
+        w: () => { clock.after(0.1, () => { log.push(`w@${clock.now()}/${testClock.elapsed()}`) }) },
+      }
+      for (const name of order) ask[name]()
+      await testClock.drain()
+      expect(log).toEqual(order.map((name) => `${name}@0.2/1.1`))
+      testClock.close()
+    }
+
+    // The deadline alone gets its exact time too, and not what the step added up to.
+    const alone = new TestClock({ wall: 0.1 })
+    await alone.advance(1)
+    alone.setWall(0.1)
+    let at: number | undefined
+    alone.clock.until(0.2, () => { at = alone.clock.now() })
+    expect(await alone.next()).toBe(true)
+    expect(at).toBe(0.2)
+    expect(alone.elapsed()).toBe(1.1)
+    alone.close()
+  })
+
+  it('reaches a deadline at the first moment the wall time reads its time, where the step worked out for it falls short', async () => {
     // A step whose length does not add back up to the deadline: 790.2 + (3128.9 - 790.2) is short of 3128.9.
     const wall = 790.2
     const time = 3128.9
     const step = time - wall
     expect(wall + step).toBeLessThan(time)
+    /** The next moment of virtual time after `step`. */
+    const after = step + 2 ** -41
+    expect(wall + after).toBeGreaterThanOrEqual(time)
 
-    for (const order of [['d', 'w'], ['w', 'd']] as const) {
-      const testClock = new TestClock({ wall })
-      const { clock } = testClock
-      const log: string[] = []
-      const ask = {
-        d: () => { clock.until(time, () => { log.push(`d@${clock.now()}/${testClock.elapsed()}`) }) },
-        w: () => { clock.after(step, () => { log.push(`w@${clock.now()}/${testClock.elapsed()}`) }) },
-      }
-      for (const name of order) ask[name]()
-      await testClock.drain()
-      expect(log).toEqual(order.map((name) => `${name}@${time}/${step}`))
-      testClock.close()
-    }
-
-    // The deadline alone gets its exact time too, and not what the step added up to.
-    const alone = new TestClock({ wall })
-    let at: number | undefined
-    alone.clock.until(time, () => { at = alone.clock.now() })
-    expect(await alone.next()).toBe(true)
-    expect(at).toBe(time)
-    expect(alone.elapsed()).toBe(step)
-    alone.close()
+    const testClock = new TestClock({ wall })
+    const { clock } = testClock
+    const log: string[] = []
+    clock.until(time, () => { log.push(`d@${clock.now()}/${testClock.elapsed()}`) })
+    clock.after(step, () => { log.push(`w@${clock.now()}/${testClock.elapsed()}`) })
+    await testClock.drain()
+    // The wait is due first, the wall time still short of the deadline, which was asked for first and is not yet due.
+    expect(log).toEqual([`w@${wall + step}/${step}`, `d@${time}/${after}`])
+    testClock.close()
   })
 
-  it('reaches a deadline where virtual time has become too coarse for the step to move it', async () => {
+  it('reaches a deadline where virtual time has become too coarse to move by as little as it is off', async () => {
     const testClock = new TestClock({ wall: 1_000 })
     await testClock.advance(2 ** 53)
     testClock.setWall(1_000)
     let at: number | undefined
     testClock.clock.until(1_000.25, () => { at = testClock.clock.now() })
+    // Advancing by nothing, or by less than the deadline is off, reaches no time that has not come.
+    await testClock.advance(0)
+    await testClock.advance(0.125)
+    expect(at).toBeUndefined()
+    expect(testClock.elapsed()).toBe(2 ** 53)
+    // The next moment of virtual time is two on, and the deadline is reached there, at its exact time.
     expect(await testClock.next()).toBe(true)
     expect(at).toBe(1_000.25)
-    expect(testClock.elapsed()).toBe(2 ** 53)
+    expect(testClock.elapsed()).toBe(2 ** 53 + 2)
+    testClock.close()
+
+    // Asked to advance by as much as the deadline is off, it reaches it, though virtual time cannot move by so little.
+    const asked = new TestClock({ wall: 1_000 })
+    await asked.advance(2 ** 53)
+    asked.setWall(1_000)
+    let reached: number | undefined
+    asked.clock.until(1_000.25, () => { reached = asked.clock.now() })
+    await asked.advance(0.25)
+    expect(reached).toBe(1_000.25)
+    expect(asked.elapsed()).toBe(2 ** 53)
+    asked.close()
+  })
+
+  it('leaves no deadline waiting that the wall time has reached once advance resolves, whatever the sums round to', async () => {
+    // What `now() + ms` rounds to is what advancing by `ms` gets the wall time to.
+    for (const [wall, ms] of [[1_700_000_000_000, 0.1], [1_700_000_000_000, 0.3], [790.2, 0.1], [0.1, 0.2], [1_000, 25]] as const) {
+      const testClock = new TestClock({ wall })
+      const time = testClock.clock.now() + ms
+      let at: number | undefined
+      testClock.clock.until(time, () => { at = testClock.clock.now() })
+      await testClock.advance(ms)
+      expect(at).toBe(time)
+      expect(testClock.waiting()).toBe(0)
+      expect(testClock.elapsed()).toBe(ms)
+      testClock.close()
+    }
+
+    // A deadline the wall time reads before the moment worked out for it: half a millisecond off, and reached by
+    // 0.4999, which the wall time rounds up to it from.
+    const wall = 1_700_000_000_000
+    expect(wall + 0.4999).toBe(wall + 0.5)
+    const early = new TestClock({ wall })
+    let reached: string | undefined
+    early.clock.until(wall + 0.5, () => { reached = `${early.clock.now() - wall}/${early.elapsed()}` })
+    await early.advance(0.4998)
+    expect(reached).toBeUndefined()
+    expect(early.clock.now()).toBeLessThan(wall + 0.5)
+    await early.advance(0.0001)
+    expect(reached).toBe(`0.5/${0.4998 + 0.0001}`)
+    early.close()
+  })
+
+  it('reaches a deadline asked for as far on as it then advances, where the wall time reads a little short of that sum', async () => {
+    // Partway through, what `now() + ms` rounds to can be past what the wall time reads once `ms` more have passed.
+    const wall = 1_000.3
+    const start = async (): Promise<{ testClock: TestClock; time: number }> => {
+      const testClock = new TestClock({ wall })
+      await testClock.advance(0.1)
+      return { testClock, time: testClock.clock.now() + 0.2 }
+    }
+    expect(wall + 0.1 + 0.2).toBe(1_000.6)
+    expect(wall + (0.1 + 0.2)).toBeLessThan(1_000.6)
+
+    // With no deadline there, the wall time is what was set and what has passed, and reads short of the sum.
+    const plain = await start()
+    await plain.testClock.advance(0.2)
+    expect(plain.testClock.clock.now()).toBe(wall + (0.1 + 0.2))
+    plain.testClock.close()
+
+    // A deadline for the sum has run by the end, at its exact time, and the wall time goes on from there.
+    const { testClock, time } = await start()
+    const log: string[] = []
+    testClock.clock.after(0.2, () => { log.push(`w@${testClock.clock.now()}`) })
+    testClock.clock.until(time, () => { log.push(`d@${testClock.clock.now()}`) })
+    /** A deadline for the next time of day after the sum, which advancing was not asked to reach. */
+    testClock.clock.until(time + 2 ** -43, () => { log.push('past the sum') })
+    expect(time + 2 ** -43).toBeGreaterThan(time)
+    await testClock.advance(0.2)
+    expect(log).toEqual([`w@${time}`, `d@${time}`])
+    expect(testClock.elapsed()).toBe(0.1 + 0.2)
+    expect(testClock.waiting()).toBe(1)
+    await testClock.advance(1)
+    expect(testClock.clock.now()).toBe(time + 1)
+    testClock.close()
+
+    // The wall time set meanwhile, the sum worked out before it is one for another time of day, and reaches nothing.
+    const set = await start()
+    let ran = false
+    set.testClock.clock.after(0.1, () => { set.testClock.setWall(wall) })
+    set.testClock.clock.until(set.time, () => { ran = true })
+    await set.testClock.advance(0.2)
+    expect(ran).toBe(false)
+    expect(set.testClock.waiting()).toBe(1)
+    set.testClock.close()
+  })
+
+  it('keeps the wall time to what has passed, however small the steps', async () => {
+    // Steps too small to move a wall time this large by adding each to it: they add up all the same.
+    const wall = 1_700_000_000_000
+    expect(wall + 0.0001).toBe(wall)
+    const testClock = new TestClock({ wall })
+    let ranAt: number | undefined
+    testClock.clock.until(wall + 0.25, () => { ranAt = testClock.elapsed() })
+    for (let step = 0; step < 3_000; step++) await testClock.advance(0.0001)
+    expect(ranAt).toBeGreaterThan(0.2498)
+    expect(ranAt).toBeLessThan(0.2502)
+    expect(testClock.elapsed()).toBeCloseTo(0.3, 9)
+    expect(testClock.clock.now() - wall).toBeCloseTo(0.3, 3)
     testClock.close()
   })
 
@@ -740,12 +867,52 @@ describe('TestClock (@apackdev/clock/testing)', () => {
     exact.close()
   })
 
+  it('counts a deadline that keeps asking for one already due against maxSteps, whatever the wall time reads', async () => {
+    // The wall time set back: what the clock has said stands, and a deadline for that time is due at once.
+    const back = new TestClock({ wall: 1_000, maxSteps: 5 })
+    let ran = 0
+    const again = (): void => { ran++; back.clock.until(back.clock.now(), again) }
+    back.clock.now()
+    back.setWall(0)
+    back.clock.until(1_000, again)
+    await expect(back.advance(10)).rejects.toThrow(/exceeded maxSteps \(5\) during advance\(10\)/)
+    expect(ran).toBe(5)
+    back.close()
+
+    // The wall time reading as no time.
+    const none = new TestClock({ wall: 1_000, maxSteps: 5 })
+    let ranNone = 0
+    const againNone = (): void => { ranNone++; none.clock.until(1_000, againNone) }
+    none.clock.now()
+    none.setWall(Number.NaN)
+    none.clock.until(1_000, againNone)
+    await expect(none.drain()).rejects.toThrow(/exceeded maxSteps \(5\) during drain\(\)/)
+    expect(ranNone).toBe(5)
+    none.close()
+
+    // One that is due is run by next(), though no advancing reaches a time of day from there.
+    const due = new TestClock({ wall: 1_000 })
+    let ranDue = 0
+    due.clock.now()
+    due.setWall(Number.NaN)
+    due.clock.until(900, () => { ranDue++ })
+    due.clock.until(1_001, () => { ranDue++ })
+    expect(await due.next()).toBe(true)
+    expect(await due.next()).toBe(false)
+    expect(ranDue).toBe(1)
+    expect(due.waiting()).toBe(1)
+    due.close()
+  })
+
   it('preserves ordering, exact non-early firing, wall monotonicity, and waiting() across 40 randomized traces', async () => {
     let deadlinesAsked = 0
     for (let seed = 1; seed <= 40; seed++) {
       let askedHere = 0
       const rand = prng(seed)
-      const testClock = new TestClock({ wall: 10_000 })
+      // Half the runs are at a wall time of today's size with deadlines a tenth of a millisecond off, where the sums
+      // of a wall time and what has passed round.
+      const testClock = new TestClock({ wall: seed % 2 ? 1_700_000_000_000 : 10_000 })
+      const fraction = seed % 2 ? 0.1 : 0.25
       const { clock } = testClock
       let lastWall = clock.now()
       let lastElapsed = 0
@@ -760,7 +927,7 @@ describe('TestClock (@apackdev/clock/testing)', () => {
         if (roll < 0.15) {
           // A deadline, for a time before, at, or after what the clock says now, sometimes a fraction of a millisecond off.
           const entry = {
-            time: clock.now() + Math.floor(rand() * 60) - 20 + (rand() < 0.25 ? 0.25 : 0),
+            time: clock.now() + Math.floor(rand() * 60) - 20 + (rand() < 0.25 ? fraction : 0),
             cancel: () => {},
             ran: false,
           }
@@ -805,6 +972,8 @@ describe('TestClock (@apackdev/clock/testing)', () => {
         } else if (roll < 0.75) {
           const delta = rand() < 0.3 ? Math.floor(rand() * 4) * 0.25 : Math.floor(rand() * 15)
           await testClock.advance(delta)
+          // No deadline the wall time has reached is left waiting.
+          if (!suspended) for (const entry of deadlines) expect(entry.time).toBeGreaterThan(clock.now())
         } else if (roll < 0.85) {
           await testClock.next()
         } else if (roll < 0.93) {

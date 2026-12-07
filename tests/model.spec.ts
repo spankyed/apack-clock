@@ -5,7 +5,8 @@
 // timers, and close the clock — checking every invariant after every step.
 //
 // What the clock has seen of the time of day is watched from outside it, at the source it reads: a deadline is held to
-// what the clock itself could know, without the spec asking the clock anything.
+// what the clock itself could know. The spec asks the clock the time only as one of the things done, so the time of
+// day is often set with the clock not having looked, and a deadline is asked for with nothing having looked first.
 import { describe, expect, it } from 'vitest'
 import { ClockController, ClockClosedError, MAX_TIMER_MS, type ClockSources } from '../src/index.ts'
 import { world } from './support/world.ts'
@@ -18,7 +19,15 @@ const seeded = (seed: number) => {
 }
 
 /** A wait, due at a moment on the count, or a deadline, due at a time of day. */
-type Thing = { readonly id: number; readonly kind: 'wait' | 'deadline'; readonly due: number; state: 'waits' | 'ran' | 'off'; off(): void }
+type Thing = {
+  readonly id: number
+  readonly kind: 'wait' | 'deadline'
+  readonly due: number
+  /** For a deadline, what the clock had seen of the time of day once it was asked for. */
+  known?: number
+  state: 'waits' | 'ran' | 'off'
+  off(): void
+}
 
 /** One run: `steps` things done, drawn from `seed`, and then everything left let run. Throws for the first thing that does not hold. */
 const run = (seed: number, steps: number): { ran: number; deadlines: number; hops: number } => {
@@ -26,9 +35,12 @@ const run = (seed: number, steps: number): { ran: number; deadlines: number; hop
   const at = world()
   /** The latest finite time of day the clock has read: what it says the time is, and what a deadline is due by. */
   let seen: number | undefined
-  /** What the clock read of the time of day last, and what it had read and seen when it set the timer that is set. */
+  /**
+   * What the clock read of the time of day last, and what it had read and seen, and how many things had been asked
+   * for, when it set the timer that is set.
+   */
   let read = Number.NaN
-  let armed = { read: Number.NaN, seen: undefined as number | undefined }
+  let armed = { read: Number.NaN, seen: undefined as number | undefined, asked: 0 }
   const sources: ClockSources = {
     ...at.sources,
     wall: () => {
@@ -37,13 +49,13 @@ const run = (seed: number, steps: number): { ran: number; deadlines: number; hop
       return read
     },
     timer: (ms, run) => {
-      armed = { read, seen }
+      armed = { read, seen, asked: things.length }
       return at.sources.timer(ms, run)
     },
   }
+  const things: Thing[] = []
   const controller = new ClockController(sources)
   const { clock } = controller
-  const things: Thing[] = []
   const did: string[] = []
   /** The time of day where it reads as one; `at.wall` is this, or no time at all while `broken`. */
   let wall = at.wall
@@ -54,7 +66,6 @@ const run = (seed: number, steps: number): { ran: number; deadlines: number; hop
   /** What ran in the turn under way. */
   let inTurn = 0
   let lastSaid = Number.NEGATIVE_INFINITY
-  let highest = Number.NEGATIVE_INFINITY
   const holds = (held: boolean, what: string): void => { if (!held) throw new Error(`${what}\nseed ${seed}, after:\n  ${did.slice(-12).join('\n  ')}`) }
   const waits = (): Thing[] => things.filter((thing) => thing.state === 'waits')
   /** How long until a thing is due, on its own clock: nothing or less once it is. */
@@ -103,11 +114,15 @@ const run = (seed: number, steps: number): { ran: number; deadlines: number; hop
     things.push(thing)
     thing.off = clock.after(ms, ran(thing))
   }
-  /** A deadline, for a time this far from what the clock says now: before it, at it, or after. */
+  /**
+   * A deadline, for a time this far from what the clock will say the time is once it looks: before it, at it, or
+   * after. The clock is not asked: it is `until` that looks.
+   */
   const askUntil = (from: number): void => {
-    const thing: Thing = { id: things.length, kind: 'deadline', due: clock.now() + from, state: 'waits', off: () => {} }
+    const thing: Thing = { id: things.length, kind: 'deadline', due: (broken ? seen! : Math.max(seen!, wall)) + from, state: 'waits', off: () => {} }
     things.push(thing)
     thing.off = clock.until(thing.due, ran(thing))
+    thing.known = seen!
   }
   /** A turn of the spec's own: what it does is not what a clock ran. */
   const turn = (what: string, go: () => void): void => {
@@ -134,25 +149,36 @@ const run = (seed: number, steps: number): { ran: number; deadlines: number; hop
     } else if (at.turns === 0) {
       // At rest: nothing the clock could know to be due is left waiting, and the timer is for the first of what is
       // not, or as far as one goes. A deadline's share of it is counted from what the time of day read as the timer
-      // was set, where it read as a time, and from what the clock had seen where it did not.
+      // was set, where it read as a time, and from what the clock had seen where it did not; and for a deadline
+      // asked for since, with the timer left as it was, from what the clock had seen as it was asked.
       holds(!next || left(next) > 0, `${next?.id} was due at ${next?.due} and is left waiting at ${mono}, the time of day seen to be ${seen}`)
       holds(at.timers.length === (next ? 1 : 0), `${at.timers.length} timers are set with ${live.length} things waiting`)
       const timer = at.timers[0]
       if (timer) {
-        const lefts = live.map((thing) => thing.kind === 'wait' ? thing.due - mono : thing.due - (Number.isFinite(armed.read) ? armed.read : armed.seen!))
+        // The first of each kind is all the timer is for: what is behind it is due no sooner.
+        const firsts = [firstOf('wait'), firstOf('deadline')].filter((thing) => thing !== undefined)
+        const lefts = firsts.map((thing) => thing.kind === 'wait' ? thing.due - mono : thing.due - (thing.id >= armed.asked ? thing.known! : Number.isFinite(armed.read) ? armed.read : armed.seen!))
         const expectedDelay = Math.min(Math.ceil(Math.min(...lefts)), MAX_TIMER_MS)
         holds(timer.ms === expectedDelay, `the timer is for ${timer.ms}, expected ${expectedDelay}`)
       }
     } else {
       holds(at.timers.length === 0, 'a timer is set while something due waits for its turn')
     }
-    // Asked the time, the clock says the latest it has been, and that is all it has seen of it.
+  }
+  /** Asks the clock the time: it says the latest it has been, and that is all it has seen of it. */
+  const askTime = (): void => {
     const said = clock.now()
-    if (!broken) highest = Math.max(highest, at.wall)
     holds(said === seen, `the time is said to be ${said}, and the clock has seen ${seen}`)
     holds(said >= lastSaid, `the time went back from ${lastSaid} to ${said}`)
-    holds(said === highest, `the time is said to be ${said}, and the latest the time of day has been is ${highest}`)
     lastSaid = said
+    // Asked the time, the clock is told all there is to tell of the time of day being set: its timer is not left to
+    // wake two milliseconds or more after the first deadline is due, as the time of day reads.
+    const timer = at.timers[0]
+    const deadline = firstOf('deadline')
+    if (timer && deadline && !broken) {
+      const late = timer.at - at.mono - (deadline.due - at.wall)
+      holds(late < 2, `asked the time, the timer is left to wake ${late} after ${deadline.id} is due`)
+    }
   }
 
   /** Sets the time of day, as a time or as none. */
@@ -164,9 +190,12 @@ const run = (seed: number, steps: number): { ran: number; deadlines: number; hop
 
   // As it starts: nothing waits, and the clock has seen the time of day once.
   check()
+  askTime()
   for (let step = 0; step < steps; step++) {
-    const what = random.int(17)
-    if (what >= 13) {
+    const what = random.int(19)
+    if (what >= 17) {
+      turn('asked the time', () => { askTime() })
+    } else if (what >= 13) {
       if (what < 16) {
         const from = random.pick([-5, 0, 0, 0.4, 1, 5, 20, 100, 1_000, 3_600_000, MAX_TIMER_MS + 7])
         turn(`asked for the time of day ${from} from now`, () => { askUntil(from) })

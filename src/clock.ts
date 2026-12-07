@@ -32,7 +32,7 @@ export interface ClockSleepOptions {
 }
 
 /**
- * Thrown by `after`, or rejected from `sleep`, once the clock is closed.
+ * Thrown by `after` and `until`, or rejected from `sleep`, once the clock is closed.
  * Match by `error instanceof Error && error.name === 'ClockClosedError'` rather than `instanceof` across realms or
  * duplicate package copies.
  */
@@ -87,6 +87,14 @@ export interface Clock {
 /** The longest a timer is set for, in milliseconds: a longer wait wakes in hops of at most `MAX_TIMER_MS`. */
 export const MAX_TIMER_MS = 0x7fffffff
 
+/**
+ * How long after a deadline's time its timer may wake before the time of day is taken to have been set, in
+ * milliseconds. A timer is set in whole milliseconds, rounded up, and the real time of day reads in whole
+ * milliseconds, rounded down: with the time of day never set, a timer set by it wakes less than this after the
+ * deadline is due, however the two readings fall.
+ */
+const SET_AFTER_MS = 2
+
 interface Entry {
   /**
    * When this entry may run: for a wait, the moment on `monotonic()` (active time, excluding suspended spans); for a
@@ -101,13 +109,10 @@ interface Entry {
   index: number
 }
 
-const before = (a: Entry, b: Entry): boolean =>
-  // Stryker disable next-line EqualityOperator: every entry has a unique seq, so < and <= are equivalent.
-  a.due < b.due || (a.due === b.due && a.seq < b.seq)
+/** Whether `a` was asked before `b`. No two entries share a `seq`, so the lower of the two is one of them alone. */
+const askedFirst = (a: Entry, b: Entry): boolean => Math.min(a.seq, b.seq) === a.seq
 
-const askedFirst = (a: Entry, b: Entry): boolean =>
-  // Stryker disable next-line EqualityOperator: every entry has a unique seq, so < and <= are equivalent.
-  a.seq < b.seq
+const before = (a: Entry, b: Entry): boolean => a.due < b.due || (a.due === b.due && askedFirst(a, b))
 
 const assertFinite = (ms: number): void => {
   if (!Number.isFinite(ms)) throw new RangeError(`A clock expects a finite wait in milliseconds, and was given ${String(ms)}`)
@@ -216,6 +221,8 @@ export interface ClockInternal {
   readonly activeBase: () => number
   /** Raw `from.monotonic()` reading at the most recent resume. */
   readonly resumeAnchor: () => number
+  /** The latest finite time of day the clock has read, which is what a deadline is due by, where it has read one. */
+  readonly said: () => number | undefined
   /** Count of due user callbacks dispatched so far (never incremented by internal hops or cancelled/suspended wakes). */
   readonly dispatched: () => number
   /** Whether counting is currently suspended. */
@@ -265,8 +272,17 @@ export class ClockController {
     const deadlines: Entry[] = []
     /** One count for both heaps, so which of a wait and a deadline was asked first can be told. */
     let nextSeq = 0
-    /** The one armed timer, for whichever heap is due first, tagged by identity so a stale wakeup cannot disarm a newer one. */
-    let armed: { readonly token: object; readonly cancel: () => void } | undefined
+    /**
+     * The one armed timer, tagged by identity so a stale wakeup cannot disarm a newer one: how long it was set for,
+     * the reading of `monotonic` it is to wake at, and the heap whose first it was set for.
+     */
+    let armed: {
+      readonly token: object
+      readonly cancel: () => void
+      readonly ms: number
+      readonly wakeAt: number
+      readonly queue: Entry[]
+    } | undefined
     /** Whether a turn has already been asked for to run what is due. */
     let turning = false
     /** Whether a due callback is running now: delays re-arming until `finally` so edits inside it arm once. */
@@ -333,19 +349,23 @@ export class ClockController {
       if (running || closed || turning || suspended !== undefined) return
       disarm()
       if (waiting() === 0) return
-      const left = Math.min(waitLeft(), deadlineLeft())
+      const wait = waitLeft()
+      const deadline = deadlineLeft()
+      const left = Math.min(wait, deadline)
       if (left <= 0) {
         turning = true
         from.turn(() => { turning = false; next() })
         return
       }
       const token = {}
-      const cancel = from.timer(Math.min(Math.ceil(left), MAX_TIMER_MS), () => {
+      const ms = Math.min(Math.ceil(left), MAX_TIMER_MS)
+      const cancel = from.timer(ms, () => {
         if (armed?.token !== token) return
         armed = undefined
         next()
       })
-      armed = { token, cancel }
+      // Of a wait and a deadline as far off, the timer is for both, and is kept as the wait's.
+      armed = { token, cancel, ms, wakeAt: from.monotonic() + ms, queue: left === wait ? heap : deadlines }
     }
 
     /**
@@ -369,41 +389,52 @@ export class ClockController {
       try { run() } finally { running = false; arm() }
     }
 
+    /** Whether the timer that is set would wake too long after a deadline this far off by `wall`, where it reads a time. */
+    const wakesLate = (left: number): boolean =>
+      armed !== undefined && Number.isFinite(left) && armed.wakeAt - from.monotonic() - left >= SET_AFTER_MS
+
     const now: Clock['now'] = () => {
       const wall = from.wall()
       const at = see(wall)
       if (at === undefined) throw new RangeError(`A clock expects a finite wall time, and was given ${String(wall)}`)
-      // The clock is not told when the time of day is set. Where it is set past a deadline, the timer armed for that
-      // deadline still has the old wait to run, so the deadline is seen to here, where the time is read anyway.
+      // The clock is not told when the time of day is set. Set forward, the first deadline is due sooner than the
+      // timer that is set will wake, or is due already: it is seen to here, where the time is read anyway. A timer is
+      // left alone unless it would wake `SET_AFTER_MS` or more after the deadline is due, so asking the time sets no
+      // timer while the time of day goes on as the count does.
       const first = deadlines[0]
-      if (first && first.due <= at) arm()
+      if (first && (first.due <= at || wakesLate(first.due - wall))) arm()
       return at
     }
 
-    /** Puts an entry in a heap, and returns what calls it off. The timer is seen to only where that heap's first changed. */
-    const ask = (queue: Entry[], due: number, run: () => void): (() => void) => {
+    /**
+     * Puts an entry in a heap, `left` or less from being due, and returns what calls it off. The timer is seen to
+     * only where it has to be: for a new first of its heap, unless the timer that is set was set for no longer than
+     * that and so wakes in time anyway, and for the first of the heap the timer was set for being called off.
+     */
+    const ask = (queue: Entry[], due: number, left: number, run: () => void): (() => void) => {
       const wasHead = queue[0]
       const entry: Entry = { due, seq: nextSeq++, run, index: queue.length }
       queue.push(entry)
       siftUp(queue, entry.index)
-      if (queue[0] !== wasHead) arm()
+      if (queue[0] !== wasHead && !(armed && left >= armed.ms)) arm()
       return () => {
         if (queue[entry.index] !== entry) return
         const wasHead = entry.index === 0
         entry.run = undefined
         removeAt(queue, entry.index)
-        if (wasHead) arm()
+        if (wasHead && armed?.queue === queue) arm()
       }
     }
 
     const after: Clock['after'] = (ms, run) => {
       assertFinite(ms)
       if (closed) throw new ClockClosedError()
-      const due = monotonic() + Math.max(0, ms)
+      const left = Math.max(0, ms)
+      const due = monotonic() + left
       if (!Number.isFinite(due)) {
         throw new RangeError(`A clock wait of ${String(ms)} ms overflows the monotonic deadline`)
       }
-      return ask(heap, due, run)
+      return ask(heap, due, left, run)
     }
 
     const until: Clock['until'] = (time, run) => {
@@ -411,9 +442,9 @@ export class ClockController {
         throw new RangeError(`A clock expects a finite time of day in milliseconds since 1970, and was given ${String(time)}`)
       }
       if (closed) throw new ClockClosedError()
-      // Throws until `wall` has read finite: there is nothing yet to hold a deadline to.
-      now()
-      return ask(deadlines, time, run)
+      // Throws until `wall` has read finite: there is nothing yet to hold a deadline to. What is left is counted from
+      // what `now` says, which is never more than is left by `wall`.
+      return ask(deadlines, time, time - now(), run)
     }
 
     const sleep: Clock['sleep'] = (ms, options) => new Promise((resolve, reject) => {
@@ -476,6 +507,7 @@ export class ClockController {
       nextDeadline: () => deadlines[0]?.due,
       activeBase: () => activeBase,
       resumeAnchor: () => resumeAnchor,
+      said: () => said,
       dispatched: () => dispatched,
       suspended: () => suspended !== undefined,
     })

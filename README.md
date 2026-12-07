@@ -66,9 +66,9 @@ testClock.close()
 
 For concurrency interleaving proofs, `Clock` has what [`@apackdev/link`](https://github.com/spankyed/apack-link)
 accepts (`after`) and what [`@apackdev/orderings`](https://github.com/spankyed/apack-orderings) provides on a schedule
-(`now`, `monotonic`, `after`, `sleep`), so code written against those four
-(`Pick<Clock, 'now' | 'monotonic' | 'after' | 'sleep'>`) runs unchanged under deterministic schedules
-(`await run(schedule.clock)`). A schedule has no time of day to set, and no `until`.
+(`now`, `monotonic`, `after`, `until`, `sleep`), so code written against `Clock` runs unchanged under deterministic
+schedules (`await run(schedule.clock)`). A schedule has no time of day to set: its `now()` is its `monotonic()`, the
+time since the scenario began, and that is the time an `until` is held to there.
 
 ## API
 
@@ -102,7 +102,7 @@ expected is a compile error, so host controls cannot leak to consumers by mistak
 | `new TestClock(options?)` | Wraps `ClockController` on virtual `ClockSources` (`{ wall?: number \| Date; maxSteps?: number }`) |
 | `testClock.clock` | Frozen `Clock` to pass to code under test |
 | `testClock.elapsed()` | Total virtual monotonic time elapsed in milliseconds (starts at `0`, independent of `setWall()`; unlike `clock.monotonic()`, includes time advanced while suspended) |
-| `testClock.advance(ms)` | Advances both virtual monotonic and wall time by finite `ms >= 0` event-by-event (including fractional and multi-decade waits, and each `until` as the wall time reaches it), flushing microtasks after each callback |
+| `testClock.advance(ms)` | Advances both virtual monotonic and wall time by finite `ms >= 0` event-by-event (including fractional and multi-decade waits, and each `until` as the wall time reaches it), flushing microtasks after each callback. Once it resolves, no `until` the wall time has reached is left waiting |
 | `testClock.next()` | Runs the next due callback (advancing virtual monotonic and wall time to its deadline and skipping cancelled turns transparently) and flushes microtasks; returns `false` when idle, suspended, or closed |
 | `testClock.drain()` | Runs all runnable callbacks in order (advancing virtual monotonic and wall time across each deadline, bounded by `maxSteps`), flushing microtasks after each |
 | `testClock.setWall(wall)` | Jumps virtual wall time (`number` or `Date`, forward, backward, or non-finite) without moving monotonic time. An `until` it is set past runs on the next `advance`, `next`, or `drain`, with no time passing |
@@ -112,7 +112,8 @@ Notes on `TestClock` semantics:
 - **Scope of isolation:** `TestClock` controls code wired to `Clock`, not the wider JS environment — unrelated I/O or raw global `setTimeout` callbacks may still run while awaiting the `MessageChannel` microtask barrier.
 - **Exact deadlines:** `TestClock` jumps directly to each entry's exact deadline (including fractional waits and multi-decade durations in `O(1)`), whereas real runtimes wake at OS timer resolution (`>= Math.ceil(left)`).
 - **Initial wall time:** `new TestClock({ wall })` rejects a non-finite `wall` (such as an invalid `Date`) with `RangeError`. Calling `setWall()` with a non-finite value before the first `clock.now()` causes `now()` to throw `RangeError` until a finite wall time is set.
-- **Deadlines:** an `until` runs at its exact wall time, in order with the waits around it. While the wall time is non-finite, advancing reaches no time of day: `next()` returns `false` and `drain()` resolves with the `until` still waiting, and waits go on running.
+- **Wall time:** the wall time is what it was last set to and what has passed since, worked out afresh at each reading and never summed step by step, so it keeps to `elapsed()` however small the steps. `advance(ms)` reaches every `until` up to what `now() + ms` comes to as it begins, so `until(now() + ms)` has run once `advance(ms)` resolves, even where that sum rounds to a little past what the wall time reads by then.
+- **Deadlines:** an `until` runs at the first moment the wall time reads its time, with the wall time exactly that, in order with the waits around it. While the wall time is non-finite, advancing reaches no time of day: an `until` not yet due stays waiting (`next()` returns `false` and `drain()` resolves with it there), and waits go on running. One already due by what `now()` last said runs all the same, and counts against `maxSteps` where it keeps asking for another.
 - **Serial stepping & throws:** `advance`, `next`, and `drain` must be awaited one at a time (concurrent calls reject). If a callback throws, stepping stops at that callback's timestamp and the error rejects the step promise.
 
 ### Errors
@@ -141,7 +142,9 @@ relies on these four contracts:
   timer runs nothing, and sub-millisecond remainders round up so OS jitter never spins at `0 ms`. (Standard float64 addition `monotonic() + ms` applies; positive delays smaller than half a ULP at the current monotonic timestamp round to `0`.)
   An `until` runs once `now()` says its time or later, which is read again on every wake and never taken from a timer
   having run.
-- **Setting the time of day moves nothing `after` waits for.** `after` and `monotonic()` never read `wall`.
+- **Setting the time of day moves nothing `after` waits for.** When a wait is due is counted on `monotonic` alone, and
+  `monotonic()` never reads `wall`. (`wall` is read to set the one timer wherever an `until` waits too, whichever of
+  the two was asked for.)
 - **An `until` is held to the time of day.** Set forward past its time, it is due; set back, it waits until the time
   of day is there again, with one timer for as long as that is. It is due by what `now()` says, so a time at or before
   what `now()` last said runs at once, however far back the time of day was set since.
@@ -157,7 +160,9 @@ relies on these four contracts:
 - **Each callback gets a turn of its own**, and nothing runs inline: `after(0, run)` and an `until` for a time already
   reached run on a later turn. Of two due at the same moment, the one asked first runs first. Of an `after` and an
   `until` both due, the one that has been due longer runs first, each measured on its own clock, and of two due as
-  long, the one asked first.
+  long, the one asked first. Each clock reads as finely as its source does: on the real sources the time of day reads
+  in whole milliseconds and `monotonic` finer, so until the time of day next reads later an `until(now())` has been
+  due no time at all, and an `after(0)` asked after it, due a moment already, runs first.
 - **Woken late, everything due runs**, in order, one turn each, and what is not yet due keeps waiting.
 - **What a callback throws is its own.** The error propagates to whatever woke the clock, and remaining waits still run.
 - **Zero runtime dependencies.** Runs in Node, Chromium, Firefox, WebKit, and dedicated Web Workers from one source.
@@ -187,10 +192,16 @@ relies on these four contracts:
   fire on wake just as `setTimeout` does, unless the host calls `suspend()` and `resume()`. An `until` whose time
   passed while the machine slept runs when the clock is next woken: on `resume()` where the host calls it, and
   otherwise when its timer runs, which where timers pause through sleep is as late as the machine slept.
-- **It is not told when the time of day is set.** An `until` the time of day is set past runs when the clock next
-  reads the time of day: on its next wake, on `resume()`, or when anything asks `now()`. Until then its timer has the
-  wait it was set for still to run. Whoever learns that the time of day was set asks the clock the time, and that is
-  all the telling it takes.
+- **It is not told when the time of day is set.** An `until` the time of day is set past, or set nearer to, is seen
+  to when the clock next reads the time of day: on its next wake, on `resume()`, or when anything asks `now()` or for
+  another `until`. Until then its timer has the wait it was set for still to run. Whoever learns that the time of day
+  was set asks the clock the time, and that is all the telling it takes: an `until` set past runs, and a timer that
+  would wake 2 ms or more after the first `until` is due is set again for when it is. Asking the time sets no timer
+  otherwise.
+- **It cannot wait out a `wall` that reads no time.** While `wall()` reads non-finite and an `until` waits that is not
+  yet due, there is no time of day to set a timer by. The timer is set by what `now()` last said, and each time it
+  wakes to find no time of day still, it is set again for as long: for an `until` 1 ms on from what `now()` last said,
+  that is a wake every millisecond until `wall()` reads a time again. `Date.now()` always reads one.
 - **It keeps nothing across a restart.** An `until` waits in memory, as everything here does: whoever keeps the time
   it is for asks for it again when the program starts, and one already passed runs at once.
 - **Hidden browser tabs wake seldom.** Browsers throttle hidden-tab timers (often to once per minute), so waits there
