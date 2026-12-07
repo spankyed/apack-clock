@@ -31,13 +31,18 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          has_deadline_tests=false
-          if [ -d tests/deadline-clock ] && [ -n "$(find tests/deadline-clock -name '*.spec.ts' -print -quit)" ]; then
-            has_deadline_tests=true
+          # Every exported clock variant must have committed test coverage; missing suites fail CI instead of silently skipping.
+          if [ -z "$(find tests -maxdepth 1 -name '*.spec.ts' -print -quit)" ]; then
+            echo "::error::Missing default clock test suite under tests/*.spec.ts"
+            exit 1
+          fi
+          if [ ! -d tests/deadline-clock ] || [ -z "$(find tests/deadline-clock -name '*.spec.ts' -print -quit)" ]; then
+            echo "::error::Missing deadline-clock test suite under tests/deadline-clock/**/*.spec.ts"
+            exit 1
           fi
           if [ "$EVENT_NAME" != "pull_request" ]; then
             run_clock=true
-            run_deadline=$has_deadline_tests
+            run_deadline=true
           else
             changed=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")
             echo "Changed files:"
@@ -59,9 +64,6 @@ jobs:
                   ;;
               esac
             done <<< "$changed"
-            if [ "$has_deadline_tests" != "true" ]; then
-              run_deadline=false
-            fi
           fi
           if [ "$run_clock" = "true" ] && [ "$run_deadline" = "true" ]; then
             variant="all"
