@@ -155,13 +155,16 @@ export class TestClock {
 
     /**
      * Offset since the anchor at which a wait due at `due` on the active timeline may run. Not a number where `due`
-     * is not one.
+     * is not one. Steps on the raw monotonic axis first so sub-ULP waits after `suspend`/`resume` + `setWall` settle
+     * in O(1) iterations rather than stepping a tiny offset across a coarse `monoBase` ULP.
      */
     const waitSince = (due: number): number => {
       const base = internal.activeBase()
       const anchor = internal.resumeAnchor()
-      let offset = Math.max(since, (anchor - monoBase) + (due - base))
-      while (base + (monoAt(offset) - anchor) < due) offset = nextUpPositive(offset)
+      let wakeMono = anchor + (due - base)
+      while (base + (wakeMono - anchor) < due) wakeMono = nextUpPositive(wakeMono)
+      let offset = Math.max(since, wakeMono - monoBase)
+      while (monoAt(offset) < wakeMono) offset = nextUpPositive(offset)
       return offset
     }
 

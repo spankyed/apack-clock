@@ -711,6 +711,34 @@ describe('TestClock (@apackdev/clock/testing)', () => {
     expect(aligned.clock.now()).toBe(1_002.5)
     expect(aligned.elapsed() - startElapsed).toBe(2)
     aligned.close()
+
+    // Sub-ULP waits scheduled after suspend/resume + setWall settle in O(1) without spinning on a tiny offset.
+    for (const [span, delay] of [[1_000, 1e-14], [2 ** 53, 0.25]] as const) {
+      const subUlp = new TestClock({ wall: 1_000 })
+      subUlp.suspend()
+      await subUlp.advance(span)
+      subUlp.resume()
+      subUlp.setWall(1_000)
+      let ran = false
+      subUlp.clock.after(delay, () => {
+        ran = true
+        expect(subUlp.clock.monotonic()).toBeGreaterThanOrEqual(delay)
+      })
+      expect(await subUlp.next()).toBe(true)
+      expect(ran).toBe(true)
+      subUlp.close()
+    }
+
+    // Wait whose offset `wakeMono - monoBase` rounds a ULP short of `wakeMono` still lands at or past its exact due.
+    const shortOffset = new TestClock({ wall: 0 })
+    let wokeAt: number | undefined
+    shortOffset.clock.after(3128.9, () => { wokeAt = shortOffset.clock.monotonic() })
+    await shortOffset.advance(790.2)
+    shortOffset.setWall(0)
+    expect(790.2 + (3128.9 - 790.2)).toBeLessThan(3128.9)
+    expect(await shortOffset.next()).toBe(true)
+    expect(wokeAt).toBeGreaterThanOrEqual(3128.9)
+    shortOffset.close()
   })
 
   it('leaves no deadline waiting that the wall time has reached once advance resolves, whatever the sums round to', async () => {

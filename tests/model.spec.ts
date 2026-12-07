@@ -176,6 +176,11 @@ const run = (seed: number, steps: number): { ran: number; deadlines: number; hop
         } else {
           const wait = firstOf('wait')
           if (wait) holds(timer.at - at.mono <= Math.ceil(wait.due - mono), `timer remaining ${timer.at - at.mono} exceeds wait ${wait.due - mono}`)
+          const deadline = firstOf('deadline')
+          if (deadline && deadline.id >= armed.asked) {
+            const deadlineBound = Math.min(Math.ceil(deadline.due - deadline.known!), MAX_TIMER_MS)
+            holds(timer.at - at.mono <= deadlineBound, `timer remaining ${timer.at - at.mono} exceeds deadline ${deadlineBound}`)
+          }
         }
       }
     } else {
