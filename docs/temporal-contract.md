@@ -11,9 +11,11 @@ reports all refer to this contract.
 | `@apackdev/clock/testing` | `TestClock` | Virtual driver wrapping `@apackdev/clock` |
 | `@apackdev/clock/deadline-clock` | `ClockController`, `ClockClosedError`, `MAX_TIMER_MS` | Conservative extension adding wall-clock `until(time, run)` |
 | `@apackdev/clock/deadline-clock/testing` | `TestClock` | Virtual driver wrapping `@apackdev/clock/deadline-clock` |
+| `@apackdev/clock/exact-clock` *(experimental)* | `ClockController`, `ClockClosedError`, `MAX_TIMER_MS` | Experimental exact `BigInt` (`2^-1074` ms) scheduler with rounded `monotonic()` projection |
+| `@apackdev/clock/exact-clock/testing` *(experimental)* | `TestClock` | Virtual driver with exact-increment `advance(ms)` and authoritative exact source adapter |
 
-Internal testing hooks (`clockInternals`, `ClockInternal`) stay package-private and are never exported from public
-runtime entries.
+Internal testing hooks (`clockInternals`, `ClockInternal`, `exactMonotonicSources`) stay package-private and are never
+exported from public runtime entries.
 
 **Conservative extension guarantee:** On any command sequence restricted to the common interface (`now`, `monotonic`,
 `after`, `sleep`, `cancel`, `suspend`, `resume`, `close`, and virtual driver stepping) with identical controlled

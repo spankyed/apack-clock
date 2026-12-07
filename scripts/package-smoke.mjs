@@ -26,6 +26,8 @@ import * as clock from '@apackdev/clock'
 import * as testing from '@apackdev/clock/testing'
 import * as deadlineClock from '@apackdev/clock/deadline-clock'
 import * as deadlineTesting from '@apackdev/clock/deadline-clock/testing'
+import * as exactClock from '@apackdev/clock/exact-clock'
+import * as exactTesting from '@apackdev/clock/exact-clock/testing'
 const expectedPublic = JSON.stringify(['ClockClosedError', 'ClockController', 'MAX_TIMER_MS'])
 if (JSON.stringify(Object.keys(clock).sort()) !== expectedPublic) {
   throw new Error('@apackdev/clock leaked unexpected exports: ' + Object.keys(clock).sort().join(', '))
@@ -52,6 +54,18 @@ dtc.clock.until(1_025, () => { reached = dtc.clock.now() })
 await dtc.advance(25)
 dtc.close()
 if (reached !== 1_025) throw new Error('@apackdev/clock/deadline-clock/testing TestClock ran until() at ' + reached)
+if (JSON.stringify(Object.keys(exactClock).sort()) !== expectedPublic) {
+  throw new Error('@apackdev/clock/exact-clock leaked unexpected exports: ' + Object.keys(exactClock).sort().join(', '))
+}
+for (const name of ['ClockClosedError', 'ClockController']) if (typeof exactClock[name] !== 'function') throw new Error('@apackdev/clock/exact-clock has no ' + name)
+if (exactClock.MAX_TIMER_MS !== 0x7fffffff) throw new Error('@apackdev/clock/exact-clock has no MAX_TIMER_MS')
+if (typeof exactTesting.TestClock !== 'function') throw new Error('@apackdev/clock/exact-clock/testing has no TestClock')
+const etc = new exactTesting.TestClock({ wall: 1_000 })
+let exactWoke = false
+etc.clock.after(0.1, () => { exactWoke = true })
+await etc.advance(0.1)
+etc.close()
+if (!exactWoke) throw new Error('@apackdev/clock/exact-clock/testing TestClock failed exact after(0.1) + advance(0.1)')
 `)
   execFileSync(process.execPath, ['entries.mjs'], { cwd: consumer, stdio: 'inherit' })
   fs.writeFileSync(path.join(consumer, 'consumer.ts'), `
@@ -73,6 +87,15 @@ import {
   type ClockSources as DeadlineClockSources,
 } from '@apackdev/clock/deadline-clock'
 import { TestClock as DeadlineTestClock, type TestClockOptions as DeadlineTestClockOptions } from '@apackdev/clock/deadline-clock/testing'
+import {
+  ClockController as ExactClockController,
+  ClockClosedError as ExactClockClosedError,
+  MAX_TIMER_MS as EXACT_MAX_TIMER_MS,
+  type Clock as ExactClock,
+  type ClockSleepOptions as ExactClockSleepOptions,
+  type ClockSources as ExactClockSources,
+} from '@apackdev/clock/exact-clock'
+import { TestClock as ExactTestClock, type TestClockOptions as ExactTestClockOptions } from '@apackdev/clock/exact-clock/testing'
 
 const minimal: Clock = { now: () => 0, monotonic: () => 0, after: () => () => {}, sleep: async () => {} }
 const controller = new ClockController()
@@ -105,6 +128,16 @@ const deadlinePartial: Partial<DeadlineClockSources> = {}
 const deadlineTcOpts: DeadlineTestClockOptions = { wall: 1_000, maxSteps: 100 }
 const deadlineTc = new DeadlineTestClock(deadlineTcOpts)
 const deadlineTestHandoff: DeadlineClock = deadlineTc.clock
+const exactMinimal: ExactClock = { now: () => 0, monotonic: () => 0, after: () => () => {}, until: () => () => {}, sleep: async () => {} }
+const exactController = new ExactClockController()
+const exactHandoff: ExactClock = exactController.clock
+const exactCancel: () => void = exactHandoff.until(Date.now() + 1_000, () => {})
+exactCancel()
+const exactOpts: ExactClockSleepOptions = {}
+const exactPartial: Partial<ExactClockSources> = {}
+const exactTcOpts: ExactTestClockOptions = { wall: 1_000, maxSteps: 100 }
+const exactTc = new ExactTestClock(exactTcOpts)
+const exactTestHandoff: ExactClock = exactTc.clock
 void minimal
 void monoMs
 void leaked
@@ -122,6 +155,12 @@ void deadlinePartial
 void deadlineTestHandoff
 void DeadlineClockClosedError
 void DEADLINE_MAX_TIMER_MS
+void exactMinimal
+void exactOpts
+void exactPartial
+void exactTestHandoff
+void ExactClockClosedError
+void EXACT_MAX_TIMER_MS
 `)
   const tsc57 = path.join(root, 'node_modules', 'typescript-5.7', 'bin', 'tsc')
   // 1. Browser ES2023+DOM consumer (`types: []`, no `ESNext.Disposable`, `skipLibCheck: false`): proves dist/index.d.ts

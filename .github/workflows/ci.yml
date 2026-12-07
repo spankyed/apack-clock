@@ -15,7 +15,8 @@ concurrency:
 
 jobs:
   # Detect which clock implementation(s) changed so PRs only run tests, browser checks, and mutation testing for the
-  # affected version (`clock`, `deadline-clock`, `all`, or `none`). Pushes to `master` and manual dispatches run everything.
+  # affected version (`clock`, `deadline-clock`, `exact-clock`, `all`, or `none`). Pushes to `master` and manual
+  # dispatches run everything.
   changes:
     runs-on: ubuntu-24.04
     outputs:
@@ -40,18 +41,27 @@ jobs:
             echo "::error::Missing deadline-clock test suite under tests/deadline-clock/**/*.spec.ts"
             exit 1
           fi
+          if [ ! -d tests/exact-clock ] || [ -z "$(find tests/exact-clock -name '*.spec.ts' -print -quit)" ]; then
+            echo "::error::Missing exact-clock test suite under tests/exact-clock/**/*.spec.ts"
+            exit 1
+          fi
           if [ "$EVENT_NAME" != "pull_request" ]; then
             run_clock=true
             run_deadline=true
+            run_exact=true
           else
             changed=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")
             echo "Changed files:"
             echo "$changed"
             run_clock=false
             run_deadline=false
+            run_exact=false
             while IFS= read -r file; do
               [ -z "$file" ] && continue
               case "$file" in
+                src/exact.ts|src/exact-clock.ts|src/exact-clock-index.ts|src/exact-clock-testing.ts|tests/exact-clock/*)
+                  run_exact=true
+                  ;;
                 src/deadline-clock.ts|src/deadline-clock-index.ts|src/deadline-clock-testing.ts|tests/deadline-clock/*)
                   run_deadline=true
                   ;;
@@ -61,16 +71,23 @@ jobs:
                 package.json|package-lock.json|tsconfig*.json|vitest*.ts|stryker.config.mjs|.github/workflows/*|scripts/*|tests/support/*)
                   run_clock=true
                   run_deadline=true
+                  run_exact=true
                   ;;
               esac
             done <<< "$changed"
           fi
-          if [ "$run_clock" = "true" ] && [ "$run_deadline" = "true" ]; then
+          count=0
+          [ "$run_clock" = "true" ] && count=$((count + 1))
+          [ "$run_deadline" = "true" ] && count=$((count + 1))
+          [ "$run_exact" = "true" ] && count=$((count + 1))
+          if [ "$count" -gt 1 ]; then
             variant="all"
           elif [ "$run_clock" = "true" ]; then
             variant="clock"
           elif [ "$run_deadline" = "true" ]; then
             variant="deadline-clock"
+          elif [ "$run_exact" = "true" ]; then
+            variant="exact-clock"
           else
             variant="none"
           fi

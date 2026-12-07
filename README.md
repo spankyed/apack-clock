@@ -40,9 +40,12 @@ first, second
 | `@apackdev/clock/testing` | `TestClock` for `@apackdev/clock` | Exact `BigInt` (`2^-1074` ms) virtual coordinate with `floor_f64` projections; active `advance(ms)` progresses by at least `ms` to the active duration target |
 | `@apackdev/clock/deadline-clock` | Above plus `until` | Conservative extension with two indexed heaps (`heap` and `deadlines`), wall-time eligibility, unified `(due, order)` arbitration, `O(1)` active-time accounting plus `O(k log n)` synchronous promotion |
 | `@apackdev/clock/deadline-clock/testing` | `TestClock` for `@apackdev/clock/deadline-clock` | Same exact `BigInt` virtual coordinate and active-target `advance(ms)` policy, plus exact wall-deadline reachability |
+| `@apackdev/clock/exact-clock` *(experimental)* | `now`, `monotonic`, `after`, `until`, `sleep` | Exact `BigInt` (`2^-1074` ms) scheduling priorities, active-time accounting, and duration construction; `monotonic()` is a nearest-even projection |
+| `@apackdev/clock/exact-clock/testing` *(experimental)* | `TestClock` for `@apackdev/clock/exact-clock` | Exact-increment `advance(ms)` without endpoint extension; positive sub-ULP waits preserved and partition-independent |
 
-Each public runtime entry (`@apackdev/clock` and `@apackdev/clock/deadline-clock`) exports only `ClockController`,
-`ClockClosedError`, and `MAX_TIMER_MS` (plus their TypeScript types). Internal testing hooks stay package-private.
+Each public runtime entry (`@apackdev/clock`, `@apackdev/clock/deadline-clock`, and `@apackdev/clock/exact-clock`)
+exports only `ClockController`, `ClockClosedError`, and `MAX_TIMER_MS` (plus their TypeScript types). Internal testing
+hooks stay package-private.
 
 ## Wiring the host
 
@@ -146,6 +149,27 @@ Deadline-clock contract summary (see [docs/temporal-contract.md](docs/temporal-c
 - **Suspension & complexity:** Active-time accounting on `suspend()`/`resume()` is `O(1)` (`Math.min(activeBase + (raw - resumeAnchor), raw)`), plus `O(k log n)` synchronous promotion on `resume()` when `k` wall deadlines became eligible during the suspended span.
 - **Timer stability:** At most one underlying timer is armed for the controlling queue (`heap` or `deadlines`), tracking its remaining span so later non-head insertions in either queue do not churn the armed timer.
 - **Errors:** `until(time, run)` throws `RangeError` for non-finite `time` or when `wall()` has never returned a finite reading yet, and throws `ClockClosedError` once closed.
+
+## Exact clock (`@apackdev/clock/exact-clock` & `/exact-clock/testing`, experimental)
+
+Research reference and experimental third profile implementing the exact-core contract: preserve exact binary64
+temporal information in $2^{-1074}$ ms `BigInt` units throughout scheduling, suspension accounting, and virtual
+progression, rounding only at observation (`monotonic()` nearest-even, `now()` downward) and host timer delivery
+boundaries.
+
+- **Exact duration construction & sub-ULP preservation:** `after(ms, run)` stores `at + floatToExact(Math.max(0, ms))`
+  without binary64 rounding, so positive sub-ULP waits never collapse to `0` and `advance(ms)` adds exact
+  `floatToExact(ms)` without endpoint extension (preserving partition independence across `advance(a); advance(b)` vs.
+  `advance(a + b)`).
+- **Exact suspension accounting:** `activeBase` and `resumeAnchor` are exact `BigInt` coordinates, eliminating
+  intermediate float rounding and suspension-boundary overflow.
+- **Observation vs. eligibility:** `clock.monotonic()` returns a nearest-even `Number` projection for observation;
+  duration eligibility uses the underlying exact coordinate.
+- **Wall-deadline arbitration:** Promoted wall deadlines compute `at - (saidExact - target)` exactly from observed
+  samples (an exact arbitration policy over observations; it does not recover unobserved historical wall crossings).
+- **Status:** Experimental reference implementation; the full-width `BigInt` internal representation carries higher CPU
+  and pending-entry memory overhead than the `Number`-based `@apackdev/clock` and `@apackdev/clock/deadline-clock`
+  variants.
 
 ### Errors
 

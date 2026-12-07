@@ -51,12 +51,23 @@ const deadlineJsRaw = deadlineIndexJsBytes.length + deadlineClockJsBytes.length
 const deadlineJsGzip = gzipSync(Buffer.concat([deadlineIndexJsBytes, deadlineClockJsBytes]), { level: 9 }).length
 const deadlineTestingJsBytes = fs.readFileSync(path.join(distDir, 'deadline-clock-testing.js'))
 const deadlineTestingJsGzip = gzipSync(deadlineTestingJsBytes, { level: 9 }).length
+const exactJsBytes = fs.readFileSync(path.join(distDir, 'exact.js'))
+const exactIndexJsBytes = fs.readFileSync(path.join(distDir, 'exact-clock-index.js'))
+const exactClockJsBytes = fs.readFileSync(path.join(distDir, 'exact-clock.js'))
+const exactJsRaw = exactJsBytes.length + exactIndexJsBytes.length + exactClockJsBytes.length
+const exactJsGzip = gzipSync(Buffer.concat([exactJsBytes, exactIndexJsBytes, exactClockJsBytes]), { level: 9 }).length
+const exactTestingJsBytes = fs.readFileSync(path.join(distDir, 'exact-clock-testing.js'))
+const exactTestingJsGzip = gzipSync(exactTestingJsBytes, { level: 9 }).length
 const dtsBytes = fs.readFileSync(path.join(distDir, 'index.d.ts'))
 const clockDtsBytes = fs.readFileSync(path.join(distDir, 'clock.d.ts'))
 const testingDtsBytes = fs.readFileSync(path.join(distDir, 'testing.d.ts'))
 const deadlineIndexDtsBytes = fs.readFileSync(path.join(distDir, 'deadline-clock-index.d.ts'))
 const deadlineClockDtsBytes = fs.readFileSync(path.join(distDir, 'deadline-clock.d.ts'))
 const deadlineTestingDtsBytes = fs.readFileSync(path.join(distDir, 'deadline-clock-testing.d.ts'))
+const exactDtsBytes = fs.readFileSync(path.join(distDir, 'exact.d.ts'))
+const exactIndexDtsBytes = fs.readFileSync(path.join(distDir, 'exact-clock-index.d.ts'))
+const exactClockDtsBytes = fs.readFileSync(path.join(distDir, 'exact-clock.d.ts'))
+const exactTestingDtsBytes = fs.readFileSync(path.join(distDir, 'exact-clock-testing.d.ts'))
 
 const MAX_JS_RAW = 13_500
 const MAX_JS_GZIP = 4_200
@@ -66,6 +77,10 @@ const MAX_DEADLINE_JS_RAW = 24_000
 const MAX_DEADLINE_JS_GZIP = 7_000
 const MAX_DEADLINE_TESTING_JS_RAW = 16_000
 const MAX_DEADLINE_TESTING_JS_GZIP = 5_100
+const MAX_EXACT_JS_RAW = 30_500
+const MAX_EXACT_JS_GZIP = 9_500
+const MAX_EXACT_TESTING_JS_RAW = 13_500
+const MAX_EXACT_TESTING_JS_GZIP = 4_500
 if (jsRaw > MAX_JS_RAW) throw new Error(`dist clock JS grew to ${jsRaw} B (limit ${MAX_JS_RAW} B)`)
 if (jsGzip > MAX_JS_GZIP) throw new Error(`dist clock JS gzip grew to ${jsGzip} B (limit ${MAX_JS_GZIP} B)`)
 if (testingJsBytes.length > MAX_TESTING_JS_RAW) throw new Error(`dist/testing.js grew to ${testingJsBytes.length} B (limit ${MAX_TESTING_JS_RAW} B)`)
@@ -74,6 +89,10 @@ if (deadlineJsRaw > MAX_DEADLINE_JS_RAW) throw new Error(`dist deadline-clock JS
 if (deadlineJsGzip > MAX_DEADLINE_JS_GZIP) throw new Error(`dist deadline-clock JS gzip grew to ${deadlineJsGzip} B (limit ${MAX_DEADLINE_JS_GZIP} B)`)
 if (deadlineTestingJsBytes.length > MAX_DEADLINE_TESTING_JS_RAW) throw new Error(`dist/deadline-clock-testing.js grew to ${deadlineTestingJsBytes.length} B (limit ${MAX_DEADLINE_TESTING_JS_RAW} B)`)
 if (deadlineTestingJsGzip > MAX_DEADLINE_TESTING_JS_GZIP) throw new Error(`dist/deadline-clock-testing.js gzip grew to ${deadlineTestingJsGzip} B (limit ${MAX_DEADLINE_TESTING_JS_GZIP} B)`)
+if (exactJsRaw > MAX_EXACT_JS_RAW) throw new Error(`dist exact-clock JS grew to ${exactJsRaw} B (limit ${MAX_EXACT_JS_RAW} B)`)
+if (exactJsGzip > MAX_EXACT_JS_GZIP) throw new Error(`dist exact-clock JS gzip grew to ${exactJsGzip} B (limit ${MAX_EXACT_JS_GZIP} B)`)
+if (exactTestingJsBytes.length > MAX_EXACT_TESTING_JS_RAW) throw new Error(`dist/exact-clock-testing.js grew to ${exactTestingJsBytes.length} B (limit ${MAX_EXACT_TESTING_JS_RAW} B)`)
+if (exactTestingJsGzip > MAX_EXACT_TESTING_JS_GZIP) throw new Error(`dist/exact-clock-testing.js gzip grew to ${exactTestingJsGzip} B (limit ${MAX_EXACT_TESTING_JS_GZIP} B)`)
 
 // 1. Default clock: 1,000 non-head asks/cancels arm exactly 1 timer + 10,000 bulk-cancel tombstone check.
 const { ClockController } = await import(pathToFileURL(path.join(distDir, 'index.js')).href)
@@ -216,10 +235,50 @@ const { ClockController: DeadlineClockController } = await import(pathToFileURL(
   pController.close()
 }
 
+// 4. Exact clock: progressing fractional cross-queue stability (both directions) and 1,000 promoted deadlines on resume().
+const { ClockController: ExactClockController } = await import(pathToFileURL(path.join(distDir, 'exact-clock-index.js')).href)
+for (const first of ['wait', 'deadline']) {
+  let eMono = 0
+  let eWall = 0
+  let eArmed = 0
+  let eClears = 0
+  const eController = new ExactClockController({
+    monotonic: () => eMono,
+    wall: () => eWall,
+    timer: () => {
+      eArmed++
+      let done = false
+      return () => { if (!done) { done = true; eClears++ } }
+    },
+    turn: () => {},
+  })
+  const eCancels = []
+  const headEntry = first === 'wait'
+    ? eController.clock.after(10_000.1, () => {})
+    : eController.clock.until(10_000.1, () => {})
+  for (let i = 1; i <= 1_000; i++) {
+    const t = i + (0.9 - 0.0005 * i)
+    eMono = t
+    eWall = t
+    eCancels.push(
+      first === 'wait'
+        ? eController.clock.until(10_000.8 - 0.0005 * i, () => {})
+        : eController.clock.after(10_000.8 - t - 0.0005 * i, () => {}),
+    )
+  }
+  for (let i = eCancels.length - 1; i >= 0; i--) eCancels[i]()
+  if (eArmed !== 1 || eClears !== 0) {
+    throw new Error(`Expected 1 armed / 0 cleared timers for exact-clock (${first} first), saw armed=${eArmed}, clears=${eClears}`)
+  }
+  headEntry()
+  eController.close()
+}
+
 console.log(
   `reproducible build verified (${first.size} files, sha256=${first.get('clock.js').slice(0, 12)}), ` +
   `clock=${jsRaw} B (${jsGzip} B gzip), dist/testing.js=${testingJsBytes.length} B (${testingJsGzip} B gzip), ` +
   `deadline-clock=${deadlineJsRaw} B (${deadlineJsGzip} B gzip), deadline-clock-testing=${deadlineTestingJsBytes.length} B (${deadlineTestingJsGzip} B gzip), ` +
-  `d.ts=${dtsBytes.length + clockDtsBytes.length + testingDtsBytes.length + deadlineIndexDtsBytes.length + deadlineClockDtsBytes.length + deadlineTestingDtsBytes.length} B, ` +
+  `exact-clock=${exactJsRaw} B (${exactJsGzip} B gzip), exact-clock-testing=${exactTestingJsBytes.length} B (${exactTestingJsGzip} B gzip), ` +
+  `d.ts=${dtsBytes.length + clockDtsBytes.length + testingDtsBytes.length + deadlineIndexDtsBytes.length + deadlineClockDtsBytes.length + deadlineTestingDtsBytes.length + exactDtsBytes.length + exactIndexDtsBytes.length + exactClockDtsBytes.length + exactTestingDtsBytes.length} B, ` +
   `1000 non-head asks+cancels=${elapsedMs.toFixed(2)} ms (1 armed timer, 0 cross-queue churn, 10000 bulk cancels clean, 1000 resumed deadlines ordered)`,
 )
