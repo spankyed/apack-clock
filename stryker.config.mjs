@@ -3,12 +3,20 @@
 // is, with why.
 //
 //   npm run mutants
+const variant = process.env.CLOCK_VARIANT ?? 'all'
+const mutate =
+  variant === 'clock'
+    ? ['src/clock.ts', 'src/testing.ts', 'src/index.ts']
+    : variant === 'deadline-clock'
+      ? ['src/deadline-clock.ts', 'src/deadline-clock-index.ts', 'src/deadline-clock-testing.ts']
+      : ['src/**/*.ts']
+
 export default {
   testRunner: 'vitest',
   testRunnerNodeArgs: ['--expose-gc'],
   // The specs in Node: a browser is not opened for each mutant.
   vitest: { configFile: 'vitest.mutants.ts' },
-  mutate: ['src/**/*.ts'],
+  mutate,
   coverageAnalysis: 'perTest',
   ignoreStatic: false,
   reporters: ['progress', 'clear-text'],

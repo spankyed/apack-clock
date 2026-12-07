@@ -1,42 +1,73 @@
 # apack-clock
 
 A clock a program is handed in place of `setTimeout`, `Date.now()`, and `performance.now()`. `README.md` holds the
-public contract; this file holds internal design details, vocabulary, and contributor rules.
+public overview, [docs/temporal-contract.md](docs/temporal-contract.md) holds the canonical behavioral specification,
+and this file holds internal design details, vocabulary, proof-domain bounds, and contributor rules.
 
 ## Layout
 
-- `src/clock.ts` implements `ClockController` (`clock`, `waiting()`, `suspend()`, `resume()`, `close()`), the
-  indexed binary min-heap of what waits (`O(log n)` insert, pop, and remove-on-cancel with no dead entries left
-  behind), the one armed timer for what is due first, and the real sources it reads unless given others. `src/index.ts`
-  re-exports only the public `@apackdev/clock` contract.
-- `src/testing.ts` is the deterministic testing driver (`@apackdev/clock/testing`): `TestClock`, wrapping
-  `ClockController` via `ClockSources` (plus package-internal `clockInternals` for exact `O(1)` deadline jumps and
-  `maxSteps` dispatch counting) with `O(1)` driver state, async microtask-flushing `advance()`/`next()`/`drain()`,
-  `elapsed()`, `setWall()`, and `maxSteps` runaway protection.
-- `tests/clock.spec.ts` holds each guarantee in the README as a case. `tests/testing.spec.ts` covers `TestClock`
-  stepping, sub-ms accuracy, direct `O(1)` jumps across multi-decade waits, microtask flushing, lifecycle forwarding,
-  `maxSteps`, re-entrancy guards, `MessageChannel` ref/unref/close, and 40 randomized traces. `tests/proof.spec.ts` explores every reachable
-  state of `ClockController` within finite bounds (up to 3 waits for core scheduling/suspend/resume/wake/cancel/close,
-  up to 2 waits for multi-hop and re-entrant callbacks) for both safety and liveness. `tests/model.spec.ts` runs 400
-  seeded random traces. `tests/contracts.spec.ts` and `tests/support/checked-sources.ts` enforce all four source
-  contracts on every call. `tests/worker.spec.ts` and `tests/support/clock-worker.ts` verify dedicated Web Workers
-  across Chromium, Firefox, and WebKit. `tests/support/world.ts` supplies controlled sources wrapped in `checkedSources`.
-- `docs/deferred/` is what is left out on purpose and why.
-- `scripts/` is what CI and a release run: build determinism and size/cost checks (`package-check.mjs`), consumer
-  runtime + TS 5.7 ES2023 typecheck smoke (`package-smoke.mjs`), `publint` + `attw` (`package-lint.mjs`), and the
-  check that no workflow publishes to npm (`workflows-check.mjs`).
+- **Default variant (`@apackdev/clock` & `@apackdev/clock/testing`):**
+  - `src/clock.ts` implements `ClockController` (`clock`, `waiting()`, `suspend()`, `resume()`, `close()`), the
+    indexed binary min-heap of what waits (`O(log n)` insert, pop, and remove-on-cancel with no dead entries left
+    behind), the one armed timer for what is due first, and the real sources it reads unless given others. `src/index.ts`
+    re-exports only the public `@apackdev/clock` contract (keeping `clockInternals` internal).
+  - `src/testing.ts` is the deterministic testing driver (`@apackdev/clock/testing`): `TestClock`, wrapping
+    `ClockController` via `ClockSources` (plus package-internal `clockInternals`), backed by one exact `BigInt`
+    progression coordinate (`2^-1074` ms units, `floor_f64` projections), monotone forward-predicate boundary search
+    (`firstFloatIn`, `<= 65` evaluations), active-target `advance()`, async microtask-flushing `advance()`/`next()`/`drain()`,
+    `elapsed()`, `setWall()`, and `maxSteps` runaway protection.
+- **Deadline variant (`@apackdev/clock/deadline-clock` & `@apackdev/clock/deadline-clock/testing`):**
+  - `src/deadline-clock.ts` conservatively extends the duration clock with wall-clock `until(time, run)` using two
+    indexed min-heaps (`heap` and `deadlines`), one unified `(due, order)` arbitration queue, `projected <= clear`
+    clamping and ticket reassignment, and `armed.left` cross-queue wake-plan stability. `src/deadline-clock-index.ts`
+    re-exports only the public `@apackdev/clock/deadline-clock` contract (keeping `clockInternals` internal).
+  - `src/deadline-clock-testing.ts` wraps deadline `ClockController` with the same exact `BigInt` progression
+    coordinate, forward-predicate wait search, exact closed-form wall-deadline reachability, and active-target `advance()`.
+- **Specs & verification:**
+  - `tests/clock.spec.ts`, `tests/testing.spec.ts`, `tests/conformance.spec.ts`, `tests/proof.spec.ts`,
+    `tests/model.spec.ts`, `tests/contracts.spec.ts`, `tests/worker.spec.ts` cover the default variant.
+  - `tests/support/conformance.ts`, `tests/support/numerical-oracle.ts`, and `tests/support/orderings-compat.ts` hold
+    shared conformance & stopping-state invariants, an independent numerical boundary oracle (without importing
+    production arithmetic helpers), and a pinned `@apackdev/orderings` common-profile compatibility fixture run against
+    both variants.
+  - `tests/deadline-clock/` holds the deadline-clock variant specs plus the cross-variant differential conformance
+    suite (`differential.spec.ts`), scoped via `CLOCK_VARIANT=clock|deadline-clock|all` in `vitest.config.ts`,
+    `stryker.config.mjs`, and `.github/workflows/ci.yml`.
+- `docs/temporal-contract.md` is the canonical contract; `docs/deferred/` records variant history.
+- `scripts/` is what CI and a release run: build determinism, size ceilings, and deterministic complexity/resource
+  checks (`package-check.mjs`), consumer runtime + TS 5.7 ES2023 typecheck smoke (`package-smoke.mjs`), `publint` +
+  `attw` (`package-lint.mjs`), and the check that no workflow publishes to npm (`workflows-check.mjs`).
 
 ## Internals to preserve
 
 - **Indexed binary min-heap (`O(log n)` remove-on-cancel):** each entry tracks its current `index` so cancelling
   removes it directly without leaving tombstones or walking the queue.
 - **No mid-callback timer churn (`running` guard):** while a due callback executes, `arm()` defers until `finally` so
-  multiple `after()` / cancel edits inside one callback settle into at most one underlying timer call.
+  multiple `after()` / `until()` / cancel edits inside one callback settle into at most one underlying timer call.
 - **Stale wakeup guard (`armed.token`):** every armed underlying timer carries a fresh object token so a cancelled
   timer firing late cannot disarm or leak a newer timer.
-- **Unified active monotonic timeline (`O(1)` `resume()`):** `after()`, `arm()`, `next()`, and `clock.monotonic()` all
-  use `activeBase + ((suspended ?? from.monotonic()) - resumeAnchor)` with immutable `readonly due`, so `resume()`
-  never walks or re-heapifies the heap and `clock.monotonic() >= entry.due` holds with zero float drift.
+- **Unified active monotonic timeline (`O(1)` `resume()`):** duration eligibility and `clock.monotonic()` observations
+  use the same active-time expression `Math.min(activeBase + (raw - resumeAnchor), raw)` with immutable stored duration
+  `due` values. Stored duration deadlines remain unchanged across suspension, resumption does not rebase individual
+  duration entries, and active time remains finite and `<= raw` across supported finite source histories.
+
+## Proof-domain bounds
+
+See [docs/temporal-contract.md](docs/temporal-contract.md) for the full specification. Key bounds:
+
+- **Scheduling tickets (`seq` / `order`):** unique `Number`-valued integers assigned sequentially; uniqueness relies on
+  fewer than `Number.MAX_SAFE_INTEGER` (`2^53 - 1`) ticket assignments per controller instance.
+- **Heap indexing:** parent/child index arithmetic uses 32-bit signed bitwise shifts (`(index - 1) >> 1`,
+  `(index << 1) + 1`), bounded to `< 2^31` concurrent entries in a single heap.
+- **Callback termination:** `TestClock` bounds dispatched callbacks per `advance()`/`drain()` via `maxSteps`
+  (default `10_000`); it does not interrupt synchronous infinite loops inside a user callback or unbounded microtask
+  loops queued before the `MessageChannel` barrier settles.
+- **Relational & trajectory claims:** invariance across `advance()`, `drain()`, and repeated `next()`, and invariance
+  to side-effect-free callbacks, assume controlled observations (no unmodeled external nondeterminism, and in
+  `deadline-clock`, no added/removed wall-observing `until()` calls that shift `said` across wall jumps).
+- **Exact-deadline domain:** always distinguish between the stored `Number` deadline (`monotonic() + ms`), the first
+  eligible representable `Number` raw reading (`activeAtRaw(raw) >= due`), and the first eligible exact virtual
+  coordinate (`nowT` in `2^-1074` ms units).
 
 ## Glossary (one voice)
 
@@ -55,12 +86,13 @@ Use these eight words consistently across `src/`, comments, specs, and docs:
 
 ## Rules
 
-- **Nothing runs early**, whatever a timer does. What is due is decided by reading `monotonic`, never by a timer
-  having woken. Sub-millisecond remainders round up (`Math.ceil`) so OS jitter never spins at `0 ms`.
+- **Nothing runs early**, whatever a timer does. What is due is decided by reading `monotonic` (and `wall` for
+  `until()` in `deadline-clock`), never by a timer having woken. Sub-millisecond remainders round up (`Math.ceil`) so OS
+  jitter never spins at `0 ms`.
 - **Nothing is guessed from a late timer.** It does not say whether the machine slept. Whoever is told says so through
   `suspend()` and `resume()`.
-- **How long is `monotonic()`; the time it is, `wall`.** The two are never mixed: `wall` jumps never move `monotonic()`
-  or anything that waits, and `monotonic()` excludes suspended spans just as `after()` and `sleep()` do.
+- **How long is `monotonic()`; the time it is, `wall`.** Duration waits (`after` / `sleep`) and `monotonic()` never
+  read `wall`: wall jumps never move `monotonic()` or duration waits, and `monotonic()` excludes suspended spans.
 - **Everything it reads or is woken by is a `ClockSources` member**, so specs choose it. Nothing in `src/` reaches for
   a timer or the time except as the default of one.
 - **No dependencies at run time.** It runs in Node, browsers, and Web Workers from one source, with

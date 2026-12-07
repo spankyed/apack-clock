@@ -24,7 +24,13 @@ try {
   fs.writeFileSync(path.join(consumer, 'entries.mjs'), `
 import * as clock from '@apackdev/clock'
 import * as testing from '@apackdev/clock/testing'
-for (const name of ['ClockController', 'ClockClosedError']) if (typeof clock[name] !== 'function') throw new Error('@apackdev/clock has no ' + name)
+import * as deadlineClock from '@apackdev/clock/deadline-clock'
+import * as deadlineTesting from '@apackdev/clock/deadline-clock/testing'
+const expectedPublic = JSON.stringify(['ClockClosedError', 'ClockController', 'MAX_TIMER_MS'])
+if (JSON.stringify(Object.keys(clock).sort()) !== expectedPublic) {
+  throw new Error('@apackdev/clock leaked unexpected exports: ' + Object.keys(clock).sort().join(', '))
+}
+for (const name of ['ClockClosedError', 'ClockController']) if (typeof clock[name] !== 'function') throw new Error('@apackdev/clock has no ' + name)
 if (clock.MAX_TIMER_MS !== 0x7fffffff) throw new Error('@apackdev/clock has no MAX_TIMER_MS')
 if (typeof testing.TestClock !== 'function') throw new Error('@apackdev/clock/testing has no TestClock')
 const tc = new testing.TestClock()
@@ -34,6 +40,18 @@ await tc.advance(10)
 await done
 tc.close()
 if (!woke) throw new Error('@apackdev/clock/testing TestClock failed to wake sleep')
+if (JSON.stringify(Object.keys(deadlineClock).sort()) !== expectedPublic) {
+  throw new Error('@apackdev/clock/deadline-clock leaked unexpected exports: ' + Object.keys(deadlineClock).sort().join(', '))
+}
+for (const name of ['ClockClosedError', 'ClockController']) if (typeof deadlineClock[name] !== 'function') throw new Error('@apackdev/clock/deadline-clock has no ' + name)
+if (deadlineClock.MAX_TIMER_MS !== 0x7fffffff) throw new Error('@apackdev/clock/deadline-clock has no MAX_TIMER_MS')
+if (typeof deadlineTesting.TestClock !== 'function') throw new Error('@apackdev/clock/deadline-clock/testing has no TestClock')
+const dtc = new deadlineTesting.TestClock({ wall: 1_000 })
+let reached
+dtc.clock.until(1_025, () => { reached = dtc.clock.now() })
+await dtc.advance(25)
+dtc.close()
+if (reached !== 1_025) throw new Error('@apackdev/clock/deadline-clock/testing TestClock ran until() at ' + reached)
 `)
   execFileSync(process.execPath, ['entries.mjs'], { cwd: consumer, stdio: 'inherit' })
   fs.writeFileSync(path.join(consumer, 'consumer.ts'), `
@@ -46,6 +64,15 @@ import {
   type ClockSources,
 } from '@apackdev/clock'
 import { TestClock, type TestClockOptions } from '@apackdev/clock/testing'
+import {
+  ClockController as DeadlineClockController,
+  ClockClosedError as DeadlineClockClosedError,
+  MAX_TIMER_MS as DEADLINE_MAX_TIMER_MS,
+  type Clock as DeadlineClock,
+  type ClockSleepOptions as DeadlineClockSleepOptions,
+  type ClockSources as DeadlineClockSources,
+} from '@apackdev/clock/deadline-clock'
+import { TestClock as DeadlineTestClock, type TestClockOptions as DeadlineTestClockOptions } from '@apackdev/clock/deadline-clock/testing'
 
 const minimal: Clock = { now: () => 0, monotonic: () => 0, after: () => () => {}, sleep: async () => {} }
 const controller = new ClockController()
@@ -68,6 +95,16 @@ const testMonoMs: number = testHandoff.monotonic()
 const elapsedMs: number = tc.elapsed()
 // @ts-expect-error TestClock must not be assignable to Clock.
 const leakedTest: Clock = tc
+const deadlineMinimal: DeadlineClock = { now: () => 0, monotonic: () => 0, after: () => () => {}, until: () => () => {}, sleep: async () => {} }
+const deadlineController = new DeadlineClockController()
+const deadlineHandoff: DeadlineClock = deadlineController.clock
+const deadlineCancel: () => void = deadlineHandoff.until(Date.now() + 1_000, () => {})
+deadlineCancel()
+const deadlineOpts: DeadlineClockSleepOptions = {}
+const deadlinePartial: Partial<DeadlineClockSources> = {}
+const deadlineTcOpts: DeadlineTestClockOptions = { wall: 1_000, maxSteps: 100 }
+const deadlineTc = new DeadlineTestClock(deadlineTcOpts)
+const deadlineTestHandoff: DeadlineClock = deadlineTc.clock
 void minimal
 void monoMs
 void leaked
@@ -79,6 +116,12 @@ void elapsedMs
 void leakedTest
 void ClockClosedError
 void MAX_TIMER_MS
+void deadlineMinimal
+void deadlineOpts
+void deadlinePartial
+void deadlineTestHandoff
+void DeadlineClockClosedError
+void DEADLINE_MAX_TIMER_MS
 `)
   const tsc57 = path.join(root, 'node_modules', 'typescript-5.7', 'bin', 'tsc')
   // 1. Browser ES2023+DOM consumer (`types: []`, no `ESNext.Disposable`, `skipLibCheck: false`): proves dist/index.d.ts

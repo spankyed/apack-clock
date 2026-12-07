@@ -15,6 +15,14 @@
     "./testing": {
       "types": "./dist/testing.d.ts",
       "import": "./dist/testing.js"
+    },
+    "./deadline-clock": {
+      "types": "./dist/deadline-clock-index.d.ts",
+      "import": "./dist/deadline-clock-index.js"
+    },
+    "./deadline-clock/testing": {
+      "types": "./dist/deadline-clock-testing.d.ts",
+      "import": "./dist/deadline-clock-testing.js"
     }
   },
   "files": [

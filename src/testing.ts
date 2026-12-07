@@ -2,7 +2,13 @@
 //
 // Wraps the real `ClockController` through `ClockSources` rather than reimplementing a second clock, so tests
 // exercise production semantics (monotonic clamping, `AbortSignal`, `ClockClosedError`, one-callback-per-turn
-// isolation, and `suspend`/`resume`) with zero drift and O(1) direct deadline jumps.
+// isolation, and `suspend`/`resume`) with O(1) direct jumps to the first eligible representable instant.
+//
+// Monotonic time (`floor_f64(nowT)`) and wall time (`floor_f64(wallBase + (nowT - wallAnchorT))`) are downward-rounded
+// projections of one exact `BigInt` progression coordinate `nowT` in `2^-1074` ms units (mapping `[-MAX, MAX]` to
+// exact `floor_f64`, `(MAX, 2^1024)` to `MAX`, `>= 2^1024` to `+Infinity`, and `< -MAX` to `-Infinity`). Because
+// internal dispatch, `drain()`, `next()`, and `setWall()` never rebase `nowT`, side-effect-free callbacks never
+// perturb virtual monotonic or wall trajectories.
 import { ClockController, clockInternals, type Clock } from './clock.ts'
 
 export interface TestClockOptions {
@@ -16,11 +22,57 @@ const DEFAULT_MAX_STEPS = 10_000
 
 const f64 = new Float64Array(1)
 const u64 = new BigUint64Array(f64.buffer)
-/** Smallest float64 strictly greater than positive finite `x` (maps `Number.MAX_VALUE` to `+Infinity`). */
-const nextUpPositive = (x: number): number => {
-  f64[0] = x
-  u64[0] = u64[0]! + 1n
-  return f64[0]!
+const floatToBits = (x: number): bigint => { f64[0] = x; return u64[0]! }
+const bitsToFloat = (bits: bigint): number => { u64[0] = bits; return f64[0]! }
+
+// Stryker disable next-line EqualityOperator: equal values return the same bigint on either branch.
+const maxT = (a: bigint, b: bigint): bigint => (a > b ? a : b)
+
+/** Exact signed integer multiple of `2^-1074` represented by float64 `x` (`+Infinity` maps to `2^1024 = 1n << 2098n`). */
+const floatToExact = (x: number): bigint => {
+  const bits = floatToBits(x)
+  const exp = Number((bits >> 52n) & 0x7ffn)
+  const frac = bits & 0xfffffffffffffn
+  const mag = exp === 0 ? frac : (0x10000000000000n | frac) << BigInt(exp - 1)
+  return bits >> 63n ? -mag : mag
+}
+
+/**
+ * Directed rounding of `n * 2^-1074` to float64: toward `+Infinity` when `up`, toward `-Infinity` otherwise.
+ * For downward rounding (`up = false`): exact `floor_f64` on `[-Number.MAX_VALUE, Number.MAX_VALUE]`, `Number.MAX_VALUE`
+ * on `(Number.MAX_VALUE, 2^1024)`, `+Infinity` on `>= 2^1024` (explicit overflow policy), and `-Infinity` below `-Number.MAX_VALUE`.
+ */
+const exactToFloat = (n: bigint, up: boolean): number => {
+  if (n < 0n) return -exactToFloat(-n, !up)
+  const bitLen = n.toString(2).length
+  if (bitLen <= 52) return bitsToFloat(n)
+  const shift = bitLen - 53
+  let exp = shift + 1
+  let sig = n >> BigInt(shift)
+  if (up && (n & ((1n << BigInt(shift)) - 1n)) !== 0n) {
+    sig += 1n
+    if (sig === 0x20000000000000n) exp += 1
+  }
+  if (exp >= 2047) return Number.POSITIVE_INFINITY
+  return bitsToFloat((BigInt(exp) << 52n) | (sig & 0xfffffffffffffn))
+}
+
+/**
+ * Least representable non-negative float64 `x >= lo` satisfying monotone `predicate(x)`, or `+Infinity` if even
+ * `Number.MAX_VALUE` does not satisfy it. Takes at most 65 evaluations (2 endpoint checks plus up to 63 binary-search
+ * probes) and proves both `predicate(x)` and `!predicate(prev(x))` for `x > lo`.
+ */
+const firstFloatIn = (lo: number, predicate: (x: number) => boolean): number => {
+  if (predicate(lo)) return lo
+  if (!predicate(Number.MAX_VALUE)) return Number.POSITIVE_INFINITY
+  let low = floatToBits(lo)
+  let high = floatToBits(Number.MAX_VALUE)
+  while (low + 1n < high) {
+    const mid = (low + high) >> 1n
+    if (predicate(bitsToFloat(mid))) high = mid
+    else low = mid
+  }
+  return bitsToFloat(high)
 }
 
 const toWall = (value: number | Date): number => (typeof value === 'number' ? value : value.getTime())
@@ -45,15 +97,20 @@ export class TestClock {
   /** Closes the underlying clock and releases the driver's microtask barrier channel. */
   readonly close: () => void
   /**
-   * Advances both virtual monotonic and wall time by finite non-negative `ms`, jumping event-by-event across due
-   * callbacks (including fractional and multi-decade waits) and flushing microtasks after every callback.
-   * Throws `RangeError` if `ms` is invalid, `elapsed() + ms` overflows, or `maxSteps` is exceeded.
+   * Advances virtual time by at least exact `ms` (finite non-negative) and, while active, to the first instant where
+   * active monotonic time reaches `monotonic() + ms` (the same numeric target `after(ms)` uses), jumping event-by-event
+   * across due callbacks and flushing microtasks after each. The endpoint is frozen before dispatch and is independent
+   * of queued callbacks; a fresh `after(ms)` or `sleep(ms)` becomes due while the clock remains active, though numeric
+   * resolution may require additional progress past exact `ms` (so splitting active `advance()` calls need not preserve
+   * the combined endpoint).
+   * Throws `RangeError` if `ms` is invalid, the endpoint reaches `>= 2^1024`, or `maxSteps` is exceeded.
    * If a callback throws, advancement stops at that callback's timestamp and the error rejects this promise.
    */
   readonly advance: (ms: number) => Promise<void>
   /**
-   * Runs the next due callback (advancing virtual monotonic and wall time, skipping cancelled turns) and flushes
-   * microtasks. Returns `false` when idle, suspended, or closed; rejects with `RangeError` past `Number.MAX_VALUE`.
+   * Runs the next due callback (advancing virtual monotonic and wall time to its first eligible instant, skipping
+   * cancelled turns) and flushes microtasks. Returns `false` when idle, suspended, or closed; rejects with
+   * `RangeError` past `Number.MAX_VALUE`.
    */
   readonly next: () => Promise<boolean>
   /**
@@ -70,11 +127,20 @@ export class TestClock {
       throw new RangeError(`TestClock expects maxSteps to be a positive safe integer, and was given ${String(maxSteps)}`)
     }
 
-    let mono = 0
-    let wall = toWall(options.wall ?? 0)
-    if (!Number.isFinite(wall)) {
-      throw new RangeError(`TestClock expects wall to be finite, and was given ${String(wall)}`)
+    const initialWall = toWall(options.wall ?? 0)
+    if (!Number.isFinite(initialWall)) {
+      throw new RangeError(`TestClock expects wall to be finite, and was given ${String(initialWall)}`)
     }
+
+    /** Exact virtual progression coordinate in `2^-1074` ms units (starts at `0n`, never rebased). */
+    let nowT = 0n
+    let wallBase = initialWall
+    let wallBaseT: bigint | undefined = floatToExact(initialWall)
+    let wallAnchorT = 0n
+    const monoAtT = (t: bigint): number => exactToFloat(t, false)
+    const wallAtT = (t: bigint): number => (wallBaseT === undefined ? wallBase : exactToFloat(wallBaseT + (t - wallAnchorT), false))
+
+    let stepLimitT: bigint | undefined
     let armed: (() => void) | undefined
     let pendingTurn: (() => void) | undefined
     let stepping = false
@@ -111,8 +177,8 @@ export class TestClock {
     })
 
     const controller = new ClockController({
-      monotonic: () => mono,
-      wall: () => wall,
+      monotonic: () => monoAtT(nowT),
+      wall: () => wallAtT(nowT),
       timer: (_ms, run) => {
         armed = run
         return () => { armed = undefined }
@@ -123,16 +189,23 @@ export class TestClock {
     })
     const internal = clockInternals.get(controller)!
 
-    const nextRawDue = (): number => {
-      const due = internal.nextDue()
-      const base = internal.activeBase()
-      const anchor = internal.resumeAnchor()
-      let wakeAt = anchor + (due - base)
-      while (base + (wakeAt - anchor) < due) wakeAt = nextUpPositive(wakeAt)
-      return wakeAt
+    const activeAtRaw = (raw: number): number => Math.min(internal.activeBase() + (raw - internal.resumeAnchor()), raw)
+
+    /**
+     * Least exact time `t >= nowT` where the active monotonic timeline reaches `due`, or `undefined` when none waits.
+     * Searches ordered finite float64 raw readings (`<= 65` evaluations) and maps `raw` into `nowT` via
+     * `floor_f64(t) >= raw` iff `t >= floatToExact(raw)`.
+     */
+    const waitT = (due: number | undefined): bigint | undefined => {
+      if (due === undefined) return undefined
+      const raw = firstFloatIn(monoAtT(nowT), (x) => activeAtRaw(x) >= due)
+      return maxT(floatToExact(raw), nowT)
     }
 
-    const stepOne = (limit: number): boolean => {
+    const withinLimit = (wakeT: bigint | undefined): wakeT is bigint =>
+      wakeT !== undefined && (stepLimitT === undefined || wakeT <= stepLimitT)
+
+    const stepOne = (): boolean => {
       if (pendingTurn) {
         const run = pendingTurn
         pendingTurn = undefined
@@ -140,18 +213,14 @@ export class TestClock {
         return true
       }
       if (armed) {
-        // Jump straight to the exact finite raw deadline in O(1): fractional waits fire at their exact deadline,
-        // and extreme durations never stall or spin through intermediate `MAX_TIMER_MS` hops.
-        const wakeAt = nextRawDue()
-        if (wakeAt <= limit) {
-          if (!Number.isFinite(wakeAt)) {
+        const wakeT = waitT(internal.nextDue())
+        if (withinLimit(wakeT)) {
+          if (!Number.isFinite(monoAtT(wakeT))) {
             throw new RangeError('TestClock cannot advance to a deadline beyond Number.MAX_VALUE')
           }
           const run = armed
           armed = undefined
-          const delta = wakeAt - mono
-          mono = wakeAt
-          wall += delta
+          nowT = wakeT
           run()
           return true
         }
@@ -159,8 +228,7 @@ export class TestClock {
       return false
     }
 
-    const hasWorkUpTo = (limit: number): boolean =>
-      !internal.suspended() && controller.waiting() > 0 && nextRawDue() <= limit
+    const hasWorkUpTo = (): boolean => !internal.suspended() && withinLimit(waitT(internal.nextDue()))
 
     const guard = async <T>(work: () => Promise<T>): Promise<T> => {
       if (stepping) throw new Error('TestClock is already stepping; await the previous advance, next, or drain call first')
@@ -168,20 +236,21 @@ export class TestClock {
       try {
         return await work()
       } finally {
+        stepLimitT = undefined
         stepping = false
         if (closed) closeChannel()
       }
     }
 
-    const runUntil = async (limit: number, label: string): Promise<void> => {
+    const runUntil = async (label: string): Promise<void> => {
       await flush()
       let steps = 0
       while (true) {
         const before = internal.dispatched()
-        if (!stepOne(limit)) break
+        if (!stepOne()) break
         if (internal.dispatched() > before) {
           await flush()
-          if (++steps >= maxSteps && hasWorkUpTo(limit)) {
+          if (++steps >= maxSteps && hasWorkUpTo()) {
             throw new RangeError(`TestClock exceeded maxSteps (${maxSteps}) during ${label}`)
           }
         }
@@ -189,7 +258,7 @@ export class TestClock {
     }
 
     this.clock = controller.clock
-    this.elapsed = () => mono
+    this.elapsed = () => monoAtT(nowT)
     this.waiting = controller.waiting
     this.suspend = controller.suspend
     this.resume = controller.resume
@@ -203,19 +272,21 @@ export class TestClock {
       if (!Number.isFinite(ms) || ms < 0) {
         throw new RangeError(`TestClock.advance expects a finite non-negative duration, and was given ${String(ms)}`)
       }
-      const target = mono + ms
-      if (!Number.isFinite(target)) {
+      // Advance by at least exact `ms` and, while active, to the first instant where active monotonic time reaches
+      // `active + ms` (independent of queued callbacks); reject before mutating state if the endpoint reaches `>= 2^1024`.
+      const exactT = nowT + floatToExact(ms)
+      const targetT = internal.suspended() ? exactT : maxT(exactT, waitT(activeAtRaw(monoAtT(nowT)) + ms)!)
+      if (!Number.isFinite(monoAtT(targetT))) {
         throw new RangeError(`TestClock.advance(${String(ms)}) would overflow virtual monotonic time`)
       }
-      await runUntil(target, `advance(${ms})`)
-      const remaining = target - mono
-      mono = target
-      wall += remaining
+      stepLimitT = targetT
+      await runUntil(`advance(${ms})`)
+      nowT = targetT
     })
     this.next = () => guard(async () => {
       await flush()
       const before = internal.dispatched()
-      while (stepOne(Number.POSITIVE_INFINITY)) {
+      while (stepOne()) {
         if (internal.dispatched() > before) {
           await flush()
           return true
@@ -223,7 +294,11 @@ export class TestClock {
       }
       return false
     })
-    this.drain = () => guard(() => runUntil(Number.POSITIVE_INFINITY, 'drain()'))
-    this.setWall = (next) => { wall = toWall(next) }
+    this.drain = () => guard(() => runUntil('drain()'))
+    this.setWall = (next) => {
+      wallBase = toWall(next)
+      wallBaseT = Number.isFinite(wallBase) ? floatToExact(wallBase) : undefined
+      wallAnchorT = nowT
+    }
   }
 }
