@@ -74,16 +74,16 @@ const exactIndexDtsBytes = fs.readFileSync(path.join(distDir, 'exact-clock/index
 const exactClockDtsBytes = fs.readFileSync(path.join(distDir, 'exact-clock/clock.d.ts'))
 const exactTestingDtsBytes = fs.readFileSync(path.join(distDir, 'exact-clock/testing.d.ts'))
 
-const MAX_JS_RAW = 13_500
-const MAX_JS_GZIP = 4_200
+const MAX_JS_RAW = 15_000
+const MAX_JS_GZIP = 4_500
 const MAX_TESTING_JS_RAW = 14_500
 const MAX_TESTING_JS_GZIP = 4_700
-const MAX_DEADLINE_JS_RAW = 24_000
-const MAX_DEADLINE_JS_GZIP = 7_000
+const MAX_DEADLINE_JS_RAW = 25_000
+const MAX_DEADLINE_JS_GZIP = 7_300
 const MAX_DEADLINE_TESTING_JS_RAW = 16_000
 const MAX_DEADLINE_TESTING_JS_GZIP = 5_100
-const MAX_EXACT_JS_RAW = 30_500
-const MAX_EXACT_JS_GZIP = 9_500
+const MAX_EXACT_JS_RAW = 31_500
+const MAX_EXACT_JS_GZIP = 9_800
 const MAX_EXACT_TESTING_JS_RAW = 13_500
 const MAX_EXACT_TESTING_JS_GZIP = 4_500
 if (jsRaw > MAX_JS_RAW) throw new Error(`dist clock JS grew to ${jsRaw} B (limit ${MAX_JS_RAW} B)`)

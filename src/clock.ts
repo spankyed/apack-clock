@@ -242,6 +242,10 @@ export class ClockController {
     let turning = false
     /** Whether a due callback is running now: delays re-arming until `finally` so edits inside it arm once. */
     let running = false
+    /** Whether `from.timer()` is currently executing: defers nested `arm()` calls so at most one timer is ever live. */
+    let arming = false
+    /** Whether a nested `arm()` requested reconciliation while `from.timer()` was executing. */
+    let rearm = false
     /** Reading of `monotonic` when counting suspended, while suspended. */
     let suspended: number | undefined
     // Two anchors instead of one `suspendedTotal` offset: `raw - offset` can round below the prior reading after a large suspend.
@@ -273,13 +277,16 @@ export class ClockController {
     const monotonic: Clock['monotonic'] = () => monotonicAt(suspended ?? from.monotonic())
 
     const finishSuspend = (since: number, at: number): void => {
-      activeBase = monotonicAt(since)
-      resumeAnchor = at
+      if (at !== since) {
+        activeBase = monotonicAt(since)
+        resumeAnchor = at
+      }
       suspended = undefined
     }
 
     /** Sees to what is due first: asks for a turn if it is due now, or arms one hop if it is not. */
     const arm = (): void => {
+      if (arming) { rearm = true; return }
       if (running || closed || turning || suspended !== undefined) return
       disarm()
       const first = heap[0]
@@ -291,12 +298,25 @@ export class ClockController {
         return
       }
       const token = {}
-      const cancel = from.timer(Math.min(Math.ceil(left), MAX_TIMER_MS), () => {
-        if (armed?.token !== token) return
-        armed = undefined
-        next()
-      })
-      armed = { token, cancel }
+      let shouldRearm = false
+      arming = true
+      try {
+        const cancel = from.timer(Math.min(Math.ceil(left), MAX_TIMER_MS), () => {
+          if (armed?.token !== token) return
+          armed = undefined
+          next()
+        })
+        if (closed || suspended !== undefined || rearm) {
+          cancel()
+          shouldRearm = rearm
+          rearm = false
+        } else {
+          armed = { token, cancel }
+        }
+      } finally {
+        arming = false
+      }
+      if (shouldRearm) arm()
     }
 
     /** Runs what is due first if its moment has arrived, and only it: each entry runs on a turn of its own. */
@@ -344,15 +364,17 @@ export class ClockController {
       const signal = options?.signal
       if (signal?.aborted) { reject(signal.reason); return }
 
-      let cancel: () => void
+      let settled = false
+      let cancel: (() => void) | undefined
       const cleanup = (): void => {
+        settled = true
         sleepers.delete(onClose)
         signal?.removeEventListener('abort', onAbort)
       }
       const onAbort = (): void => {
         if (!signal!.aborted) return
         cleanup()
-        cancel()
+        cancel?.()
         reject(signal!.reason)
       }
       const onClose = (): void => {
@@ -360,13 +382,20 @@ export class ClockController {
         reject(new ClockClosedError())
       }
 
-      cancel = after(ms, () => {
-        cleanup()
-        if (signal?.aborted) { reject(signal.reason); return }
-        resolve()
-      })
       sleepers.add(onClose)
       signal?.addEventListener('abort', onAbort)
+      try {
+        cancel = after(ms, () => {
+          cleanup()
+          if (signal?.aborted) { reject(signal.reason); return }
+          resolve()
+        })
+      } catch (error) {
+        cleanup()
+        reject(error)
+        return
+      }
+      if (settled) cancel()
     })
 
     const close = (): void => {

@@ -332,6 +332,10 @@ export class ClockController {
     let turning = false
     /** Whether a due callback is running now: delays re-arming until `finally` so edits inside it arm once. */
     let running = false
+    /** Whether `from.timer()` is currently executing: defers nested `arm()` calls so at most one timer is ever live. */
+    let arming = false
+    /** Whether a nested `arm()` requested reconciliation while `from.timer()` was executing. */
+    let rearm = false
     /** Reading of `monotonic` when counting suspended, while suspended. */
     let suspended: bigint | undefined
     // Exact anchors preserve active time through arbitrary legal suspension partitions without accumulated rounding.
@@ -375,7 +379,10 @@ export class ClockController {
       const wall = from.wall()
       if (Number.isFinite(wall)) {
         const latest = said === undefined ? wall : Math.max(said, wall)
-        if (latest !== said) saidExact = floatToExact(latest)
+        // Stryker disable next-line ConditionalExpression: if (true) is an equivalent cache bypass; if (false) is independently verified by the unsuppressed BlockStatement mutant below.
+        if (latest !== said) {
+          saidExact = floatToExact(latest)
+        }
         said = latest
       }
       if (said === undefined) throw new RangeError(`A clock expects a finite wall time, and was given ${String(wall)}`)
@@ -437,6 +444,7 @@ export class ClockController {
      * clock has looked already.
      */
     const arm = (rawMono?: bigint, rawWall?: number): void => {
+      if (arming) { rearm = true; return }
       if (running || closed || turning || suspended !== undefined) return
       disarm()
       if (waiting() === 0) return
@@ -454,13 +462,26 @@ export class ClockController {
       const token = {}
       // Stryker disable next-line EqualityOperator: at left === MAX_TIMER_EXACT, ceilMilliseconds(left) equals MAX_TIMER_MS.
       const ms = left > MAX_TIMER_EXACT ? MAX_TIMER_MS : Number(ceilMilliseconds(left))
-      const cancel = from.timer(ms, () => {
-        if (armed?.token !== token) return
-        armed = undefined
-        next()
-      })
-      // Equal delays retain the wait's ownership. Exact delays distinguish a distant deadline from an empty heap.
-      armed = { token, cancel, ms: BigInt(ms) * MS_UNIT, left, armedAt: raw, queue: waitsFirst ? heap : deadlines }
+      let shouldRearm = false
+      arming = true
+      try {
+        const cancel = from.timer(ms, () => {
+          if (armed?.token !== token) return
+          armed = undefined
+          next()
+        })
+        if (closed || suspended !== undefined || rearm) {
+          cancel()
+          shouldRearm = rearm
+          rearm = false
+        } else {
+          // Equal delays retain the wait's ownership. Exact delays distinguish a distant deadline from an empty heap.
+          armed = { token, cancel, ms: BigInt(ms) * MS_UNIT, left, armedAt: raw, queue: waitsFirst ? heap : deadlines }
+        }
+      } finally {
+        arming = false
+      }
+      if (shouldRearm) arm()
     }
 
     /** Runs the first due entry under the single `(due, order)` total order on `heap`, one entry per turn. */
@@ -524,7 +545,7 @@ export class ClockController {
         const wasHead = entry.index === 0
         entry.run = undefined
         removeAt(held, entry.index)
-        if (wasHead && armed?.queue === held) arm()
+        if (wasHead && (armed?.queue === held || arming)) arm()
       }
     }
 
@@ -566,15 +587,17 @@ export class ClockController {
       const signal = options?.signal
       if (signal?.aborted) { reject(signal.reason); return }
 
-      let cancel: () => void
+      let settled = false
+      let cancel: (() => void) | undefined
       const cleanup = (): void => {
+        settled = true
         sleepers.delete(onClose)
         signal?.removeEventListener('abort', onAbort)
       }
       const onAbort = (): void => {
         if (!signal!.aborted) return
         cleanup()
-        cancel()
+        cancel?.()
         reject(signal!.reason)
       }
       const onClose = (): void => {
@@ -582,13 +605,20 @@ export class ClockController {
         reject(new ClockClosedError())
       }
 
-      cancel = after(ms, () => {
-        cleanup()
-        if (signal?.aborted) { reject(signal.reason); return }
-        resolve()
-      })
       sleepers.add(onClose)
       signal?.addEventListener('abort', onAbort)
+      try {
+        cancel = after(ms, () => {
+          cleanup()
+          if (signal?.aborted) { reject(signal.reason); return }
+          resolve()
+        })
+      } catch (error) {
+        cleanup()
+        reject(error)
+        return
+      }
+      if (settled) cancel()
     })
 
     const close = (): void => {

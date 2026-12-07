@@ -316,6 +316,10 @@ export class ClockController {
     let turning = false
     /** Whether a due callback is running now: delays re-arming until `finally` so edits inside it arm once. */
     let running = false
+    /** Whether `from.timer()` is currently executing: defers nested `arm()` calls so at most one timer is ever live. */
+    let arming = false
+    /** Whether a nested `arm()` requested reconciliation while `from.timer()` was executing. */
+    let rearm = false
     /** Reading of `monotonic` when counting suspended, while suspended. */
     let suspended: number | undefined
     // Two anchors instead of one `suspendedTotal` offset: `raw - offset` can round below the prior reading after a large suspend.
@@ -344,8 +348,10 @@ export class ClockController {
     const monotonic: Clock['monotonic'] = () => monotonicAt(rawNow())
 
     const finishSuspend = (since: number, at: number): void => {
-      activeBase = monotonicAt(since)
-      resumeAnchor = at
+      if (at !== since) {
+        activeBase = monotonicAt(since)
+        resumeAnchor = at
+      }
       suspended = undefined
     }
 
@@ -414,6 +420,7 @@ export class ClockController {
      * clock has looked already.
      */
     const arm = (rawMono?: number, rawWall?: number): void => {
+      if (arming) { rearm = true; return }
       if (running || closed || turning || suspended !== undefined) return
       disarm()
       if (waiting() === 0) return
@@ -429,14 +436,27 @@ export class ClockController {
       }
       const token = {}
       const ms = Math.min(Math.ceil(left), MAX_TIMER_MS)
-      const cancel = from.timer(ms, () => {
-        if (armed?.token !== token) return
-        armed = undefined
-        next()
-      })
-      // Of a wait and a deadline as far off, the timer is for both, and is kept as the wait's. With no wait, it is
-      // the deadline's however far off that is: further than a number holds, it is as far as no wait at all.
-      armed = { token, cancel, ms, left, armedAt: raw, queue: heap.length > 0 && wait <= deadline ? heap : deadlines }
+      let shouldRearm = false
+      arming = true
+      try {
+        const cancel = from.timer(ms, () => {
+          if (armed?.token !== token) return
+          armed = undefined
+          next()
+        })
+        if (closed || suspended !== undefined || rearm) {
+          cancel()
+          shouldRearm = rearm
+          rearm = false
+        } else {
+          // Of a wait and a deadline as far off, the timer is for both, and is kept as the wait's. With no wait, it is
+          // the deadline's however far off that is: further than a number holds, it is as far as no wait at all.
+          armed = { token, cancel, ms, left, armedAt: raw, queue: heap.length > 0 && wait <= deadline ? heap : deadlines }
+        }
+      } finally {
+        arming = false
+      }
+      if (shouldRearm) arm()
     }
 
     /** Runs the first due entry under the single `(due, order)` total order on `heap`, one entry per turn. */
@@ -498,7 +518,7 @@ export class ClockController {
         const wasHead = entry.index === 0
         entry.run = undefined
         removeAt(held, entry.index)
-        if (wasHead && armed?.queue === held) arm()
+        if (wasHead && (armed?.queue === held || arming)) arm()
       }
     }
 
@@ -540,15 +560,17 @@ export class ClockController {
       const signal = options?.signal
       if (signal?.aborted) { reject(signal.reason); return }
 
-      let cancel: () => void
+      let settled = false
+      let cancel: (() => void) | undefined
       const cleanup = (): void => {
+        settled = true
         sleepers.delete(onClose)
         signal?.removeEventListener('abort', onAbort)
       }
       const onAbort = (): void => {
         if (!signal!.aborted) return
         cleanup()
-        cancel()
+        cancel?.()
         reject(signal!.reason)
       }
       const onClose = (): void => {
@@ -556,13 +578,20 @@ export class ClockController {
         reject(new ClockClosedError())
       }
 
-      cancel = after(ms, () => {
-        cleanup()
-        if (signal?.aborted) { reject(signal.reason); return }
-        resolve()
-      })
       sleepers.add(onClose)
       signal?.addEventListener('abort', onAbort)
+      try {
+        cancel = after(ms, () => {
+          cleanup()
+          if (signal?.aborted) { reject(signal.reason); return }
+          resolve()
+        })
+      } catch (error) {
+        cleanup()
+        reject(error)
+        return
+      }
+      if (settled) cancel()
     })
 
     const close = (): void => {

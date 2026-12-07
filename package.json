@@ -35,6 +35,7 @@
   },
   "files": [
     "dist",
+    "docs/temporal-contract.md",
     "README.md",
     "LICENSE-MIT",
     "LICENSE-APACHE"

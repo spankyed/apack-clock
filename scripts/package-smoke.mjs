@@ -21,6 +21,8 @@ try {
   if (!fs.existsSync(tarball)) throw new Error(`No tarball at ${tarball}`)
   fs.writeFileSync(path.join(consumer, 'package.json'), JSON.stringify({ name: 'consumer', private: true, type: 'module' }))
   run(['install', '--no-audit', '--no-fund', '--no-package-lock', tarball], consumer)
+  const contractDoc = path.join(consumer, 'node_modules', '@apackdev', 'clock', 'docs', 'temporal-contract.md')
+  if (!fs.existsSync(contractDoc)) throw new Error('Packed tarball is missing docs/temporal-contract.md linked from README.md')
   fs.writeFileSync(path.join(consumer, 'entries.mjs'), `
 import * as clock from '@apackdev/clock'
 import * as testing from '@apackdev/clock/testing'

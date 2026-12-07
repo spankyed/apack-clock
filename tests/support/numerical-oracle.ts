@@ -154,12 +154,12 @@ export const defineNumericalBoundaryOracle = (harness: ClockVariantHarness): voi
           delay: 1e300,
         },
         {
-          label: 'zero-length suspend at 1.5 with coarse delay 2^53 - 2',
+          label: 'zero-length suspend at 1.5 preserves active-time identity with coarse delay 2^53 - 2',
           setup: async (t) => {
             await t.advance(1.5)
             t.suspend()
             t.resume()
-            return { activeBase: 1.5, resumeAnchor: 1.5 }
+            return { activeBase: 0, resumeAnchor: 0 }
           },
           delay: 2 ** 53 - 2,
         },
