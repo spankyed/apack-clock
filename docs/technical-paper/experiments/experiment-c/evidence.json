@@ -1,0 +1,2008 @@
+{
+  "runtime": {
+    "node": "v24.16.0",
+    "platform": "darwin",
+    "apackClockCommit": "f0892cf",
+    "apackOrderingsCommit": "625ed74"
+  },
+  "policy": {
+    "maxAttempts": 2,
+    "timeoutMs": 100,
+    "backoffMs": [
+      50
+    ]
+  },
+  "crossProfile": {
+    "identicalAcrossAllThreeProfiles": true,
+    "profiles": {
+      "@apackdev/clock": {
+        "timeoutRetryWithLateReply": {
+          "outcome": {
+            "kind": "succeeded",
+            "value": "fresh-reply-2",
+            "attempt": 2,
+            "elapsedMs": 175
+          },
+          "trace": [
+            {
+              "type": "attempt_start",
+              "attempt": 1,
+              "activeMs": 0,
+              "wallMs": 10000
+            },
+            {
+              "type": "attempt_timeout",
+              "attempt": 1,
+              "activeMs": 100,
+              "wallMs": 10100
+            },
+            {
+              "type": "attempt_cancelled",
+              "attempt": 1,
+              "activeMs": 100,
+              "wallMs": 10100
+            },
+            {
+              "type": "retry_scheduled",
+              "attempt": 2,
+              "delayMs": 50,
+              "activeMs": 100,
+              "wallMs": 10100
+            },
+            {
+              "type": "attempt_start",
+              "attempt": 2,
+              "activeMs": 150,
+              "wallMs": 10150
+            },
+            {
+              "type": "reply_delivered",
+              "attempt": 1,
+              "value": "stale-reply-1",
+              "activeMs": 160,
+              "wallMs": 10160
+            },
+            {
+              "type": "reply_delivered",
+              "attempt": 2,
+              "value": "fresh-reply-2",
+              "activeMs": 175,
+              "wallMs": 10175
+            },
+            {
+              "type": "terminal",
+              "outcome": {
+                "kind": "succeeded",
+                "value": "fresh-reply-2",
+                "attempt": 2,
+                "elapsedMs": 175
+              },
+              "activeMs": 175,
+              "wallMs": 10175
+            }
+          ],
+          "check": {
+            "ok": true,
+            "violations": [],
+            "summary": {
+              "terminalKind": "succeeded",
+              "attemptsStarted": 2,
+              "lateRepliesObserved": 1,
+              "attemptsCancelled": 1
+            }
+          }
+        },
+        "abortDuringBackoff": {
+          "outcome": {
+            "kind": "aborted",
+            "reason": "user-cancel",
+            "attempts": 1,
+            "elapsedMs": 120
+          },
+          "trace": [
+            {
+              "type": "attempt_start",
+              "attempt": 1,
+              "activeMs": 0,
+              "wallMs": 10000
+            },
+            {
+              "type": "attempt_timeout",
+              "attempt": 1,
+              "activeMs": 100,
+              "wallMs": 10100
+            },
+            {
+              "type": "attempt_cancelled",
+              "attempt": 1,
+              "activeMs": 100,
+              "wallMs": 10100
+            },
+            {
+              "type": "retry_scheduled",
+              "attempt": 2,
+              "delayMs": 50,
+              "activeMs": 100,
+              "wallMs": 10100
+            },
+            {
+              "type": "abort_signaled",
+              "reason": "user-cancel",
+              "activeMs": 120,
+              "wallMs": 10120
+            },
+            {
+              "type": "terminal",
+              "outcome": {
+                "kind": "aborted",
+                "reason": "user-cancel",
+                "attempts": 1,
+                "elapsedMs": 120
+              },
+              "activeMs": 120,
+              "wallMs": 10120
+            }
+          ],
+          "check": {
+            "ok": true,
+            "violations": [],
+            "summary": {
+              "terminalKind": "aborted",
+              "attemptsStarted": 1,
+              "lateRepliesObserved": 0,
+              "attemptsCancelled": 1
+            }
+          }
+        },
+        "closeDuringInFlight": {
+          "outcome": {
+            "kind": "closed",
+            "attempts": 1,
+            "elapsedMs": 40
+          },
+          "trace": [
+            {
+              "type": "attempt_start",
+              "attempt": 1,
+              "activeMs": 0,
+              "wallMs": 10000
+            },
+            {
+              "type": "clock_closed",
+              "activeMs": 40,
+              "wallMs": 10040
+            },
+            {
+              "type": "attempt_cancelled",
+              "attempt": 1,
+              "activeMs": 40,
+              "wallMs": 10040
+            },
+            {
+              "type": "terminal",
+              "outcome": {
+                "kind": "closed",
+                "attempts": 1,
+                "elapsedMs": 40
+              },
+              "activeMs": 40,
+              "wallMs": 10040
+            },
+            {
+              "type": "reply_delivered",
+              "attempt": 1,
+              "value": "post-close-reply",
+              "activeMs": 40,
+              "wallMs": 10040
+            }
+          ],
+          "check": {
+            "ok": true,
+            "violations": [],
+            "summary": {
+              "terminalKind": "closed",
+              "attemptsStarted": 1,
+              "lateRepliesObserved": 1,
+              "attemptsCancelled": 1
+            }
+          }
+        },
+        "closeDuringBackoff": {
+          "outcome": {
+            "kind": "closed",
+            "attempts": 1,
+            "elapsedMs": 125
+          },
+          "trace": [
+            {
+              "type": "attempt_start",
+              "attempt": 1,
+              "activeMs": 0,
+              "wallMs": 10000
+            },
+            {
+              "type": "attempt_timeout",
+              "attempt": 1,
+              "activeMs": 100,
+              "wallMs": 10100
+            },
+            {
+              "type": "attempt_cancelled",
+              "attempt": 1,
+              "activeMs": 100,
+              "wallMs": 10100
+            },
+            {
+              "type": "retry_scheduled",
+              "attempt": 2,
+              "delayMs": 50,
+              "activeMs": 100,
+              "wallMs": 10100
+            },
+            {
+              "type": "clock_closed",
+              "activeMs": 125,
+              "wallMs": 10125
+            },
+            {
+              "type": "terminal",
+              "outcome": {
+                "kind": "closed",
+                "attempts": 1,
+                "elapsedMs": 125
+              },
+              "activeMs": 125,
+              "wallMs": 10125
+            }
+          ],
+          "check": {
+            "ok": true,
+            "violations": [],
+            "summary": {
+              "terminalKind": "closed",
+              "attemptsStarted": 1,
+              "lateRepliesObserved": 0,
+              "attemptsCancelled": 1
+            }
+          }
+        },
+        "suspendDoesNotFalseTimeout": {
+          "outcome": {
+            "kind": "succeeded",
+            "value": "post-resume-reply",
+            "attempt": 1,
+            "elapsedMs": 80
+          },
+          "trace": [
+            {
+              "type": "attempt_start",
+              "attempt": 1,
+              "activeMs": 0,
+              "wallMs": 10000
+            },
+            {
+              "type": "reply_delivered",
+              "attempt": 1,
+              "value": "post-resume-reply",
+              "activeMs": 80,
+              "wallMs": 10580
+            },
+            {
+              "type": "terminal",
+              "outcome": {
+                "kind": "succeeded",
+                "value": "post-resume-reply",
+                "attempt": 1,
+                "elapsedMs": 80
+              },
+              "activeMs": 80,
+              "wallMs": 10580
+            }
+          ],
+          "check": {
+            "ok": true,
+            "violations": [],
+            "summary": {
+              "terminalKind": "succeeded",
+              "attemptsStarted": 1,
+              "lateRepliesObserved": 0,
+              "attemptsCancelled": 0
+            }
+          }
+        }
+      },
+      "@apackdev/clock/deadline-clock": {
+        "timeoutRetryWithLateReply": {
+          "outcome": {
+            "kind": "succeeded",
+            "value": "fresh-reply-2",
+            "attempt": 2,
+            "elapsedMs": 175
+          },
+          "trace": [
+            {
+              "type": "attempt_start",
+              "attempt": 1,
+              "activeMs": 0,
+              "wallMs": 10000
+            },
+            {
+              "type": "attempt_timeout",
+              "attempt": 1,
+              "activeMs": 100,
+              "wallMs": 10100
+            },
+            {
+              "type": "attempt_cancelled",
+              "attempt": 1,
+              "activeMs": 100,
+              "wallMs": 10100
+            },
+            {
+              "type": "retry_scheduled",
+              "attempt": 2,
+              "delayMs": 50,
+              "activeMs": 100,
+              "wallMs": 10100
+            },
+            {
+              "type": "attempt_start",
+              "attempt": 2,
+              "activeMs": 150,
+              "wallMs": 10150
+            },
+            {
+              "type": "reply_delivered",
+              "attempt": 1,
+              "value": "stale-reply-1",
+              "activeMs": 160,
+              "wallMs": 10160
+            },
+            {
+              "type": "reply_delivered",
+              "attempt": 2,
+              "value": "fresh-reply-2",
+              "activeMs": 175,
+              "wallMs": 10175
+            },
+            {
+              "type": "terminal",
+              "outcome": {
+                "kind": "succeeded",
+                "value": "fresh-reply-2",
+                "attempt": 2,
+                "elapsedMs": 175
+              },
+              "activeMs": 175,
+              "wallMs": 10175
+            }
+          ],
+          "check": {
+            "ok": true,
+            "violations": [],
+            "summary": {
+              "terminalKind": "succeeded",
+              "attemptsStarted": 2,
+              "lateRepliesObserved": 1,
+              "attemptsCancelled": 1
+            }
+          }
+        },
+        "abortDuringBackoff": {
+          "outcome": {
+            "kind": "aborted",
+            "reason": "user-cancel",
+            "attempts": 1,
+            "elapsedMs": 120
+          },
+          "trace": [
+            {
+              "type": "attempt_start",
+              "attempt": 1,
+              "activeMs": 0,
+              "wallMs": 10000
+            },
+            {
+              "type": "attempt_timeout",
+              "attempt": 1,
+              "activeMs": 100,
+              "wallMs": 10100
+            },
+            {
+              "type": "attempt_cancelled",
+              "attempt": 1,
+              "activeMs": 100,
+              "wallMs": 10100
+            },
+            {
+              "type": "retry_scheduled",
+              "attempt": 2,
+              "delayMs": 50,
+              "activeMs": 100,
+              "wallMs": 10100
+            },
+            {
+              "type": "abort_signaled",
+              "reason": "user-cancel",
+              "activeMs": 120,
+              "wallMs": 10120
+            },
+            {
+              "type": "terminal",
+              "outcome": {
+                "kind": "aborted",
+                "reason": "user-cancel",
+                "attempts": 1,
+                "elapsedMs": 120
+              },
+              "activeMs": 120,
+              "wallMs": 10120
+            }
+          ],
+          "check": {
+            "ok": true,
+            "violations": [],
+            "summary": {
+              "terminalKind": "aborted",
+              "attemptsStarted": 1,
+              "lateRepliesObserved": 0,
+              "attemptsCancelled": 1
+            }
+          }
+        },
+        "closeDuringInFlight": {
+          "outcome": {
+            "kind": "closed",
+            "attempts": 1,
+            "elapsedMs": 40
+          },
+          "trace": [
+            {
+              "type": "attempt_start",
+              "attempt": 1,
+              "activeMs": 0,
+              "wallMs": 10000
+            },
+            {
+              "type": "clock_closed",
+              "activeMs": 40,
+              "wallMs": 10040
+            },
+            {
+              "type": "attempt_cancelled",
+              "attempt": 1,
+              "activeMs": 40,
+              "wallMs": 10040
+            },
+            {
+              "type": "terminal",
+              "outcome": {
+                "kind": "closed",
+                "attempts": 1,
+                "elapsedMs": 40
+              },
+              "activeMs": 40,
+              "wallMs": 10040
+            },
+            {
+              "type": "reply_delivered",
+              "attempt": 1,
+              "value": "post-close-reply",
+              "activeMs": 40,
+              "wallMs": 10040
+            }
+          ],
+          "check": {
+            "ok": true,
+            "violations": [],
+            "summary": {
+              "terminalKind": "closed",
+              "attemptsStarted": 1,
+              "lateRepliesObserved": 1,
+              "attemptsCancelled": 1
+            }
+          }
+        },
+        "closeDuringBackoff": {
+          "outcome": {
+            "kind": "closed",
+            "attempts": 1,
+            "elapsedMs": 125
+          },
+          "trace": [
+            {
+              "type": "attempt_start",
+              "attempt": 1,
+              "activeMs": 0,
+              "wallMs": 10000
+            },
+            {
+              "type": "attempt_timeout",
+              "attempt": 1,
+              "activeMs": 100,
+              "wallMs": 10100
+            },
+            {
+              "type": "attempt_cancelled",
+              "attempt": 1,
+              "activeMs": 100,
+              "wallMs": 10100
+            },
+            {
+              "type": "retry_scheduled",
+              "attempt": 2,
+              "delayMs": 50,
+              "activeMs": 100,
+              "wallMs": 10100
+            },
+            {
+              "type": "clock_closed",
+              "activeMs": 125,
+              "wallMs": 10125
+            },
+            {
+              "type": "terminal",
+              "outcome": {
+                "kind": "closed",
+                "attempts": 1,
+                "elapsedMs": 125
+              },
+              "activeMs": 125,
+              "wallMs": 10125
+            }
+          ],
+          "check": {
+            "ok": true,
+            "violations": [],
+            "summary": {
+              "terminalKind": "closed",
+              "attemptsStarted": 1,
+              "lateRepliesObserved": 0,
+              "attemptsCancelled": 1
+            }
+          }
+        },
+        "suspendDoesNotFalseTimeout": {
+          "outcome": {
+            "kind": "succeeded",
+            "value": "post-resume-reply",
+            "attempt": 1,
+            "elapsedMs": 80
+          },
+          "trace": [
+            {
+              "type": "attempt_start",
+              "attempt": 1,
+              "activeMs": 0,
+              "wallMs": 10000
+            },
+            {
+              "type": "reply_delivered",
+              "attempt": 1,
+              "value": "post-resume-reply",
+              "activeMs": 80,
+              "wallMs": 10580
+            },
+            {
+              "type": "terminal",
+              "outcome": {
+                "kind": "succeeded",
+                "value": "post-resume-reply",
+                "attempt": 1,
+                "elapsedMs": 80
+              },
+              "activeMs": 80,
+              "wallMs": 10580
+            }
+          ],
+          "check": {
+            "ok": true,
+            "violations": [],
+            "summary": {
+              "terminalKind": "succeeded",
+              "attemptsStarted": 1,
+              "lateRepliesObserved": 0,
+              "attemptsCancelled": 0
+            }
+          }
+        }
+      },
+      "@apackdev/clock/exact-clock": {
+        "timeoutRetryWithLateReply": {
+          "outcome": {
+            "kind": "succeeded",
+            "value": "fresh-reply-2",
+            "attempt": 2,
+            "elapsedMs": 175
+          },
+          "trace": [
+            {
+              "type": "attempt_start",
+              "attempt": 1,
+              "activeMs": 0,
+              "wallMs": 10000
+            },
+            {
+              "type": "attempt_timeout",
+              "attempt": 1,
+              "activeMs": 100,
+              "wallMs": 10100
+            },
+            {
+              "type": "attempt_cancelled",
+              "attempt": 1,
+              "activeMs": 100,
+              "wallMs": 10100
+            },
+            {
+              "type": "retry_scheduled",
+              "attempt": 2,
+              "delayMs": 50,
+              "activeMs": 100,
+              "wallMs": 10100
+            },
+            {
+              "type": "attempt_start",
+              "attempt": 2,
+              "activeMs": 150,
+              "wallMs": 10150
+            },
+            {
+              "type": "reply_delivered",
+              "attempt": 1,
+              "value": "stale-reply-1",
+              "activeMs": 160,
+              "wallMs": 10160
+            },
+            {
+              "type": "reply_delivered",
+              "attempt": 2,
+              "value": "fresh-reply-2",
+              "activeMs": 175,
+              "wallMs": 10175
+            },
+            {
+              "type": "terminal",
+              "outcome": {
+                "kind": "succeeded",
+                "value": "fresh-reply-2",
+                "attempt": 2,
+                "elapsedMs": 175
+              },
+              "activeMs": 175,
+              "wallMs": 10175
+            }
+          ],
+          "check": {
+            "ok": true,
+            "violations": [],
+            "summary": {
+              "terminalKind": "succeeded",
+              "attemptsStarted": 2,
+              "lateRepliesObserved": 1,
+              "attemptsCancelled": 1
+            }
+          }
+        },
+        "abortDuringBackoff": {
+          "outcome": {
+            "kind": "aborted",
+            "reason": "user-cancel",
+            "attempts": 1,
+            "elapsedMs": 120
+          },
+          "trace": [
+            {
+              "type": "attempt_start",
+              "attempt": 1,
+              "activeMs": 0,
+              "wallMs": 10000
+            },
+            {
+              "type": "attempt_timeout",
+              "attempt": 1,
+              "activeMs": 100,
+              "wallMs": 10100
+            },
+            {
+              "type": "attempt_cancelled",
+              "attempt": 1,
+              "activeMs": 100,
+              "wallMs": 10100
+            },
+            {
+              "type": "retry_scheduled",
+              "attempt": 2,
+              "delayMs": 50,
+              "activeMs": 100,
+              "wallMs": 10100
+            },
+            {
+              "type": "abort_signaled",
+              "reason": "user-cancel",
+              "activeMs": 120,
+              "wallMs": 10120
+            },
+            {
+              "type": "terminal",
+              "outcome": {
+                "kind": "aborted",
+                "reason": "user-cancel",
+                "attempts": 1,
+                "elapsedMs": 120
+              },
+              "activeMs": 120,
+              "wallMs": 10120
+            }
+          ],
+          "check": {
+            "ok": true,
+            "violations": [],
+            "summary": {
+              "terminalKind": "aborted",
+              "attemptsStarted": 1,
+              "lateRepliesObserved": 0,
+              "attemptsCancelled": 1
+            }
+          }
+        },
+        "closeDuringInFlight": {
+          "outcome": {
+            "kind": "closed",
+            "attempts": 1,
+            "elapsedMs": 40
+          },
+          "trace": [
+            {
+              "type": "attempt_start",
+              "attempt": 1,
+              "activeMs": 0,
+              "wallMs": 10000
+            },
+            {
+              "type": "clock_closed",
+              "activeMs": 40,
+              "wallMs": 10040
+            },
+            {
+              "type": "attempt_cancelled",
+              "attempt": 1,
+              "activeMs": 40,
+              "wallMs": 10040
+            },
+            {
+              "type": "terminal",
+              "outcome": {
+                "kind": "closed",
+                "attempts": 1,
+                "elapsedMs": 40
+              },
+              "activeMs": 40,
+              "wallMs": 10040
+            },
+            {
+              "type": "reply_delivered",
+              "attempt": 1,
+              "value": "post-close-reply",
+              "activeMs": 40,
+              "wallMs": 10040
+            }
+          ],
+          "check": {
+            "ok": true,
+            "violations": [],
+            "summary": {
+              "terminalKind": "closed",
+              "attemptsStarted": 1,
+              "lateRepliesObserved": 1,
+              "attemptsCancelled": 1
+            }
+          }
+        },
+        "closeDuringBackoff": {
+          "outcome": {
+            "kind": "closed",
+            "attempts": 1,
+            "elapsedMs": 125
+          },
+          "trace": [
+            {
+              "type": "attempt_start",
+              "attempt": 1,
+              "activeMs": 0,
+              "wallMs": 10000
+            },
+            {
+              "type": "attempt_timeout",
+              "attempt": 1,
+              "activeMs": 100,
+              "wallMs": 10100
+            },
+            {
+              "type": "attempt_cancelled",
+              "attempt": 1,
+              "activeMs": 100,
+              "wallMs": 10100
+            },
+            {
+              "type": "retry_scheduled",
+              "attempt": 2,
+              "delayMs": 50,
+              "activeMs": 100,
+              "wallMs": 10100
+            },
+            {
+              "type": "clock_closed",
+              "activeMs": 125,
+              "wallMs": 10125
+            },
+            {
+              "type": "terminal",
+              "outcome": {
+                "kind": "closed",
+                "attempts": 1,
+                "elapsedMs": 125
+              },
+              "activeMs": 125,
+              "wallMs": 10125
+            }
+          ],
+          "check": {
+            "ok": true,
+            "violations": [],
+            "summary": {
+              "terminalKind": "closed",
+              "attemptsStarted": 1,
+              "lateRepliesObserved": 0,
+              "attemptsCancelled": 1
+            }
+          }
+        },
+        "suspendDoesNotFalseTimeout": {
+          "outcome": {
+            "kind": "succeeded",
+            "value": "post-resume-reply",
+            "attempt": 1,
+            "elapsedMs": 80
+          },
+          "trace": [
+            {
+              "type": "attempt_start",
+              "attempt": 1,
+              "activeMs": 0,
+              "wallMs": 10000
+            },
+            {
+              "type": "reply_delivered",
+              "attempt": 1,
+              "value": "post-resume-reply",
+              "activeMs": 80,
+              "wallMs": 10580
+            },
+            {
+              "type": "terminal",
+              "outcome": {
+                "kind": "succeeded",
+                "value": "post-resume-reply",
+                "attempt": 1,
+                "elapsedMs": 80
+              },
+              "activeMs": 80,
+              "wallMs": 10580
+            }
+          ],
+          "check": {
+            "ok": true,
+            "violations": [],
+            "summary": {
+              "terminalKind": "succeeded",
+              "attemptsStarted": 1,
+              "lateRepliesObserved": 0,
+              "attemptsCancelled": 0
+            }
+          }
+        }
+      }
+    }
+  },
+  "consumerAbortWitnesses": {
+    "scopeNote": "Consumer registration-window defect (separate from apack-clock), fixed by one post-registration abort-state recheck.",
+    "identicalAcrossAllThreeProfiles": true,
+    "profiles": {
+      "@apackdev/clock": {
+        "w1SyncAbortInTransportSend": {
+          "unrepairedWitness": {
+            "outcome": {
+              "kind": "timed_out",
+              "attempts": 1,
+              "elapsedMs": 100
+            },
+            "trace": [
+              {
+                "type": "abort_signaled",
+                "reason": "sync-abort-in-send",
+                "activeMs": 0,
+                "wallMs": 10000
+              },
+              {
+                "type": "attempt_start",
+                "attempt": 1,
+                "activeMs": 0,
+                "wallMs": 10000
+              },
+              {
+                "type": "attempt_timeout",
+                "attempt": 1,
+                "activeMs": 100,
+                "wallMs": 10100
+              },
+              {
+                "type": "attempt_cancelled",
+                "attempt": 1,
+                "activeMs": 100,
+                "wallMs": 10100
+              },
+              {
+                "type": "terminal",
+                "outcome": {
+                  "kind": "timed_out",
+                  "attempts": 1,
+                  "elapsedMs": 100
+                },
+                "activeMs": 100,
+                "wallMs": 10100
+              }
+            ],
+            "check": {
+              "ok": false,
+              "violations": [
+                "step 4: OBL-6 violated — timed_out despite abort_signaled before settlement"
+              ],
+              "summary": {
+                "terminalKind": "timed_out",
+                "attemptsStarted": 1,
+                "lateRepliesObserved": 0,
+                "attemptsCancelled": 1
+              }
+            }
+          },
+          "repairedResult": {
+            "outcome": {
+              "kind": "aborted",
+              "reason": "sync-abort-in-send",
+              "attempts": 1,
+              "elapsedMs": 0
+            },
+            "trace": [
+              {
+                "type": "abort_signaled",
+                "reason": "sync-abort-in-send",
+                "activeMs": 0,
+                "wallMs": 10000
+              },
+              {
+                "type": "attempt_start",
+                "attempt": 1,
+                "activeMs": 0,
+                "wallMs": 10000
+              },
+              {
+                "type": "attempt_cancelled",
+                "attempt": 1,
+                "activeMs": 0,
+                "wallMs": 10000
+              },
+              {
+                "type": "terminal",
+                "outcome": {
+                  "kind": "aborted",
+                  "reason": "sync-abort-in-send",
+                  "attempts": 1,
+                  "elapsedMs": 0
+                },
+                "activeMs": 0,
+                "wallMs": 10000
+              }
+            ],
+            "check": {
+              "ok": true,
+              "violations": [],
+              "summary": {
+                "terminalKind": "aborted",
+                "attemptsStarted": 1,
+                "lateRepliesObserved": 0,
+                "attemptsCancelled": 1
+              }
+            }
+          }
+        },
+        "w2SyncAbortInAttemptStartEvent": {
+          "unrepairedWitness": {
+            "outcome": {
+              "kind": "timed_out",
+              "attempts": 1,
+              "elapsedMs": 100
+            },
+            "trace": [
+              {
+                "type": "attempt_start",
+                "attempt": 1,
+                "activeMs": 0,
+                "wallMs": 10000
+              },
+              {
+                "type": "abort_signaled",
+                "reason": "sync-abort-in-onEvent",
+                "activeMs": 0,
+                "wallMs": 10000
+              },
+              {
+                "type": "attempt_timeout",
+                "attempt": 1,
+                "activeMs": 100,
+                "wallMs": 10100
+              },
+              {
+                "type": "attempt_cancelled",
+                "attempt": 1,
+                "activeMs": 100,
+                "wallMs": 10100
+              },
+              {
+                "type": "terminal",
+                "outcome": {
+                  "kind": "timed_out",
+                  "attempts": 1,
+                  "elapsedMs": 100
+                },
+                "activeMs": 100,
+                "wallMs": 10100
+              }
+            ],
+            "check": {
+              "ok": false,
+              "violations": [
+                "step 4: OBL-6 violated — timed_out despite abort_signaled before settlement"
+              ],
+              "summary": {
+                "terminalKind": "timed_out",
+                "attemptsStarted": 1,
+                "lateRepliesObserved": 0,
+                "attemptsCancelled": 1
+              }
+            }
+          },
+          "repairedResult": {
+            "outcome": {
+              "kind": "aborted",
+              "reason": "sync-abort-in-onEvent",
+              "attempts": 1,
+              "elapsedMs": 0
+            },
+            "trace": [
+              {
+                "type": "attempt_start",
+                "attempt": 1,
+                "activeMs": 0,
+                "wallMs": 10000
+              },
+              {
+                "type": "abort_signaled",
+                "reason": "sync-abort-in-onEvent",
+                "activeMs": 0,
+                "wallMs": 10000
+              },
+              {
+                "type": "attempt_cancelled",
+                "attempt": 1,
+                "activeMs": 0,
+                "wallMs": 10000
+              },
+              {
+                "type": "terminal",
+                "outcome": {
+                  "kind": "aborted",
+                  "reason": "sync-abort-in-onEvent",
+                  "attempts": 1,
+                  "elapsedMs": 0
+                },
+                "activeMs": 0,
+                "wallMs": 10000
+              }
+            ],
+            "check": {
+              "ok": true,
+              "violations": [],
+              "summary": {
+                "terminalKind": "aborted",
+                "attemptsStarted": 1,
+                "lateRepliesObserved": 0,
+                "attemptsCancelled": 1
+              }
+            }
+          }
+        }
+      },
+      "@apackdev/clock/deadline-clock": {
+        "w1SyncAbortInTransportSend": {
+          "unrepairedWitness": {
+            "outcome": {
+              "kind": "timed_out",
+              "attempts": 1,
+              "elapsedMs": 100
+            },
+            "trace": [
+              {
+                "type": "abort_signaled",
+                "reason": "sync-abort-in-send",
+                "activeMs": 0,
+                "wallMs": 10000
+              },
+              {
+                "type": "attempt_start",
+                "attempt": 1,
+                "activeMs": 0,
+                "wallMs": 10000
+              },
+              {
+                "type": "attempt_timeout",
+                "attempt": 1,
+                "activeMs": 100,
+                "wallMs": 10100
+              },
+              {
+                "type": "attempt_cancelled",
+                "attempt": 1,
+                "activeMs": 100,
+                "wallMs": 10100
+              },
+              {
+                "type": "terminal",
+                "outcome": {
+                  "kind": "timed_out",
+                  "attempts": 1,
+                  "elapsedMs": 100
+                },
+                "activeMs": 100,
+                "wallMs": 10100
+              }
+            ],
+            "check": {
+              "ok": false,
+              "violations": [
+                "step 4: OBL-6 violated — timed_out despite abort_signaled before settlement"
+              ],
+              "summary": {
+                "terminalKind": "timed_out",
+                "attemptsStarted": 1,
+                "lateRepliesObserved": 0,
+                "attemptsCancelled": 1
+              }
+            }
+          },
+          "repairedResult": {
+            "outcome": {
+              "kind": "aborted",
+              "reason": "sync-abort-in-send",
+              "attempts": 1,
+              "elapsedMs": 0
+            },
+            "trace": [
+              {
+                "type": "abort_signaled",
+                "reason": "sync-abort-in-send",
+                "activeMs": 0,
+                "wallMs": 10000
+              },
+              {
+                "type": "attempt_start",
+                "attempt": 1,
+                "activeMs": 0,
+                "wallMs": 10000
+              },
+              {
+                "type": "attempt_cancelled",
+                "attempt": 1,
+                "activeMs": 0,
+                "wallMs": 10000
+              },
+              {
+                "type": "terminal",
+                "outcome": {
+                  "kind": "aborted",
+                  "reason": "sync-abort-in-send",
+                  "attempts": 1,
+                  "elapsedMs": 0
+                },
+                "activeMs": 0,
+                "wallMs": 10000
+              }
+            ],
+            "check": {
+              "ok": true,
+              "violations": [],
+              "summary": {
+                "terminalKind": "aborted",
+                "attemptsStarted": 1,
+                "lateRepliesObserved": 0,
+                "attemptsCancelled": 1
+              }
+            }
+          }
+        },
+        "w2SyncAbortInAttemptStartEvent": {
+          "unrepairedWitness": {
+            "outcome": {
+              "kind": "timed_out",
+              "attempts": 1,
+              "elapsedMs": 100
+            },
+            "trace": [
+              {
+                "type": "attempt_start",
+                "attempt": 1,
+                "activeMs": 0,
+                "wallMs": 10000
+              },
+              {
+                "type": "abort_signaled",
+                "reason": "sync-abort-in-onEvent",
+                "activeMs": 0,
+                "wallMs": 10000
+              },
+              {
+                "type": "attempt_timeout",
+                "attempt": 1,
+                "activeMs": 100,
+                "wallMs": 10100
+              },
+              {
+                "type": "attempt_cancelled",
+                "attempt": 1,
+                "activeMs": 100,
+                "wallMs": 10100
+              },
+              {
+                "type": "terminal",
+                "outcome": {
+                  "kind": "timed_out",
+                  "attempts": 1,
+                  "elapsedMs": 100
+                },
+                "activeMs": 100,
+                "wallMs": 10100
+              }
+            ],
+            "check": {
+              "ok": false,
+              "violations": [
+                "step 4: OBL-6 violated — timed_out despite abort_signaled before settlement"
+              ],
+              "summary": {
+                "terminalKind": "timed_out",
+                "attemptsStarted": 1,
+                "lateRepliesObserved": 0,
+                "attemptsCancelled": 1
+              }
+            }
+          },
+          "repairedResult": {
+            "outcome": {
+              "kind": "aborted",
+              "reason": "sync-abort-in-onEvent",
+              "attempts": 1,
+              "elapsedMs": 0
+            },
+            "trace": [
+              {
+                "type": "attempt_start",
+                "attempt": 1,
+                "activeMs": 0,
+                "wallMs": 10000
+              },
+              {
+                "type": "abort_signaled",
+                "reason": "sync-abort-in-onEvent",
+                "activeMs": 0,
+                "wallMs": 10000
+              },
+              {
+                "type": "attempt_cancelled",
+                "attempt": 1,
+                "activeMs": 0,
+                "wallMs": 10000
+              },
+              {
+                "type": "terminal",
+                "outcome": {
+                  "kind": "aborted",
+                  "reason": "sync-abort-in-onEvent",
+                  "attempts": 1,
+                  "elapsedMs": 0
+                },
+                "activeMs": 0,
+                "wallMs": 10000
+              }
+            ],
+            "check": {
+              "ok": true,
+              "violations": [],
+              "summary": {
+                "terminalKind": "aborted",
+                "attemptsStarted": 1,
+                "lateRepliesObserved": 0,
+                "attemptsCancelled": 1
+              }
+            }
+          }
+        }
+      },
+      "@apackdev/clock/exact-clock": {
+        "w1SyncAbortInTransportSend": {
+          "unrepairedWitness": {
+            "outcome": {
+              "kind": "timed_out",
+              "attempts": 1,
+              "elapsedMs": 100
+            },
+            "trace": [
+              {
+                "type": "abort_signaled",
+                "reason": "sync-abort-in-send",
+                "activeMs": 0,
+                "wallMs": 10000
+              },
+              {
+                "type": "attempt_start",
+                "attempt": 1,
+                "activeMs": 0,
+                "wallMs": 10000
+              },
+              {
+                "type": "attempt_timeout",
+                "attempt": 1,
+                "activeMs": 100,
+                "wallMs": 10100
+              },
+              {
+                "type": "attempt_cancelled",
+                "attempt": 1,
+                "activeMs": 100,
+                "wallMs": 10100
+              },
+              {
+                "type": "terminal",
+                "outcome": {
+                  "kind": "timed_out",
+                  "attempts": 1,
+                  "elapsedMs": 100
+                },
+                "activeMs": 100,
+                "wallMs": 10100
+              }
+            ],
+            "check": {
+              "ok": false,
+              "violations": [
+                "step 4: OBL-6 violated — timed_out despite abort_signaled before settlement"
+              ],
+              "summary": {
+                "terminalKind": "timed_out",
+                "attemptsStarted": 1,
+                "lateRepliesObserved": 0,
+                "attemptsCancelled": 1
+              }
+            }
+          },
+          "repairedResult": {
+            "outcome": {
+              "kind": "aborted",
+              "reason": "sync-abort-in-send",
+              "attempts": 1,
+              "elapsedMs": 0
+            },
+            "trace": [
+              {
+                "type": "abort_signaled",
+                "reason": "sync-abort-in-send",
+                "activeMs": 0,
+                "wallMs": 10000
+              },
+              {
+                "type": "attempt_start",
+                "attempt": 1,
+                "activeMs": 0,
+                "wallMs": 10000
+              },
+              {
+                "type": "attempt_cancelled",
+                "attempt": 1,
+                "activeMs": 0,
+                "wallMs": 10000
+              },
+              {
+                "type": "terminal",
+                "outcome": {
+                  "kind": "aborted",
+                  "reason": "sync-abort-in-send",
+                  "attempts": 1,
+                  "elapsedMs": 0
+                },
+                "activeMs": 0,
+                "wallMs": 10000
+              }
+            ],
+            "check": {
+              "ok": true,
+              "violations": [],
+              "summary": {
+                "terminalKind": "aborted",
+                "attemptsStarted": 1,
+                "lateRepliesObserved": 0,
+                "attemptsCancelled": 1
+              }
+            }
+          }
+        },
+        "w2SyncAbortInAttemptStartEvent": {
+          "unrepairedWitness": {
+            "outcome": {
+              "kind": "timed_out",
+              "attempts": 1,
+              "elapsedMs": 100
+            },
+            "trace": [
+              {
+                "type": "attempt_start",
+                "attempt": 1,
+                "activeMs": 0,
+                "wallMs": 10000
+              },
+              {
+                "type": "abort_signaled",
+                "reason": "sync-abort-in-onEvent",
+                "activeMs": 0,
+                "wallMs": 10000
+              },
+              {
+                "type": "attempt_timeout",
+                "attempt": 1,
+                "activeMs": 100,
+                "wallMs": 10100
+              },
+              {
+                "type": "attempt_cancelled",
+                "attempt": 1,
+                "activeMs": 100,
+                "wallMs": 10100
+              },
+              {
+                "type": "terminal",
+                "outcome": {
+                  "kind": "timed_out",
+                  "attempts": 1,
+                  "elapsedMs": 100
+                },
+                "activeMs": 100,
+                "wallMs": 10100
+              }
+            ],
+            "check": {
+              "ok": false,
+              "violations": [
+                "step 4: OBL-6 violated — timed_out despite abort_signaled before settlement"
+              ],
+              "summary": {
+                "terminalKind": "timed_out",
+                "attemptsStarted": 1,
+                "lateRepliesObserved": 0,
+                "attemptsCancelled": 1
+              }
+            }
+          },
+          "repairedResult": {
+            "outcome": {
+              "kind": "aborted",
+              "reason": "sync-abort-in-onEvent",
+              "attempts": 1,
+              "elapsedMs": 0
+            },
+            "trace": [
+              {
+                "type": "attempt_start",
+                "attempt": 1,
+                "activeMs": 0,
+                "wallMs": 10000
+              },
+              {
+                "type": "abort_signaled",
+                "reason": "sync-abort-in-onEvent",
+                "activeMs": 0,
+                "wallMs": 10000
+              },
+              {
+                "type": "attempt_cancelled",
+                "attempt": 1,
+                "activeMs": 0,
+                "wallMs": 10000
+              },
+              {
+                "type": "terminal",
+                "outcome": {
+                  "kind": "aborted",
+                  "reason": "sync-abort-in-onEvent",
+                  "attempts": 1,
+                  "elapsedMs": 0
+                },
+                "activeMs": 0,
+                "wallMs": 10000
+              }
+            ],
+            "check": {
+              "ok": true,
+              "violations": [],
+              "summary": {
+                "terminalKind": "aborted",
+                "attemptsStarted": 1,
+                "lateRepliesObserved": 0,
+                "attemptsCancelled": 1
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "orderings": {
+    "o1ReplyVsTimeout": {
+      "orderings": 8,
+      "complete": true,
+      "reducedOrderings": 8,
+      "reducedFlag": false,
+      "outcomes": {
+        "succeeded:attempt-1": 1,
+        "timed_out": 4,
+        "succeeded:attempt-2": 3
+      },
+      "lateReplyRuns": 7
+    },
+    "o2AbortVsRetryVsTimeout": {
+      "orderings": 22,
+      "complete": true,
+      "outcomes": {
+        "aborted:during-attempt-1": 1,
+        "succeeded:attempt-1": 1,
+        "aborted:during-backoff": 2,
+        "aborted:during-attempt-2": 4,
+        "timed_out": 10,
+        "succeeded:attempt-2": 4
+      },
+      "lateReplyRuns": 20
+    },
+    "o3DeterministicReplay": {
+      "choices": [
+        1,
+        0,
+        1
+      ],
+      "taken": [
+        "the clock: 100 ms",
+        "net-1: reply-1",
+        "the clock: 150 ms",
+        "net-2: reply-2"
+      ],
+      "outcome": {
+        "kind": "succeeded",
+        "value": "ok-2",
+        "attempt": 2,
+        "elapsedMs": 150
+      },
+      "trace": [
+        {
+          "type": "attempt_start",
+          "attempt": 1,
+          "activeMs": 0,
+          "wallMs": 0
+        },
+        {
+          "type": "attempt_timeout",
+          "attempt": 1,
+          "activeMs": 100,
+          "wallMs": 100
+        },
+        {
+          "type": "attempt_cancelled",
+          "attempt": 1,
+          "activeMs": 100,
+          "wallMs": 100
+        },
+        {
+          "type": "retry_scheduled",
+          "attempt": 2,
+          "delayMs": 50,
+          "activeMs": 100,
+          "wallMs": 100
+        },
+        {
+          "type": "reply_delivered",
+          "attempt": 1,
+          "value": "ok-1",
+          "activeMs": 100,
+          "wallMs": 100
+        },
+        {
+          "type": "attempt_start",
+          "attempt": 2,
+          "activeMs": 150,
+          "wallMs": 150
+        },
+        {
+          "type": "reply_delivered",
+          "attempt": 2,
+          "value": "ok-2",
+          "activeMs": 150,
+          "wallMs": 150
+        },
+        {
+          "type": "terminal",
+          "outcome": {
+            "kind": "succeeded",
+            "value": "ok-2",
+            "attempt": 2,
+            "elapsedMs": 150
+          },
+          "activeMs": 150,
+          "wallMs": 150
+        }
+      ],
+      "oracleOk": true,
+      "twoReplaysIdentical": true
+    },
+    "o4BuggyMutantBite": {
+      "caughtAtOrdering": 2,
+      "choices": [
+        1,
+        0,
+        0
+      ],
+      "taken": [
+        "the clock: 100 ms",
+        "net-1: reply-1",
+        "the clock: 150 ms",
+        "the clock: 250 ms",
+        "net-2: reply-2"
+      ],
+      "error": "Oracle violation: step 6: OBL-2 violated — attempt_start(2) after terminal(succeeded) | step 10: OBL-1 violated — multiple terminal outcomes (succeeded, succeeded) | OBL-1 violated — expected exactly 1 terminal outcome, saw 2",
+      "replayedTakenIdentical": true,
+      "replayedErrorIdentical": true
+    },
+    "o5HostClosureRaces": {
+      "orderings": 22,
+      "complete": true,
+      "outcomes": {
+        "closed:during-attempt-1": 1,
+        "succeeded:attempt-1": 1,
+        "closed:during-backoff": 2,
+        "closed:during-attempt-2": 4,
+        "timed_out": 10,
+        "succeeded:attempt-2": 4
+      }
+    },
+    "o6PowerSuspendRaces": {
+      "orderings": 60,
+      "complete": true,
+      "outcomes": {
+        "succeeded:attempt-1": 3,
+        "timed_out": 34,
+        "succeeded:attempt-2": 23
+      }
+    }
+  },
+  "wallDeadline": {
+    "identicalAcrossDeadlineProfiles": true,
+    "profiles": {
+      "@apackdev/clock/deadline-clock": {
+        "earlySuccessCancelsDeadline": {
+          "outcome": {
+            "kind": "succeeded",
+            "value": "fast-ok",
+            "attempt": 1,
+            "elapsedMs": 40
+          },
+          "check": {
+            "ok": true,
+            "violations": [],
+            "summary": {
+              "terminalKind": "succeeded",
+              "attemptsStarted": 1,
+              "lateRepliesObserved": 0,
+              "attemptsCancelled": 0
+            }
+          }
+        },
+        "wallJumpMidBackoffAborts": {
+          "outcome": {
+            "kind": "aborted",
+            "reason": {
+              "targetWall": 10200,
+              "name": "WallDeadlineError"
+            },
+            "attempts": 1,
+            "elapsedMs": 110,
+            "reasonName": "WallDeadlineError"
+          },
+          "trace": [
+            {
+              "type": "attempt_start",
+              "attempt": 1,
+              "activeMs": 0,
+              "wallMs": 10000
+            },
+            {
+              "type": "attempt_timeout",
+              "attempt": 1,
+              "activeMs": 100,
+              "wallMs": 10100
+            },
+            {
+              "type": "attempt_cancelled",
+              "attempt": 1,
+              "activeMs": 100,
+              "wallMs": 10100
+            },
+            {
+              "type": "retry_scheduled",
+              "attempt": 2,
+              "delayMs": 50,
+              "activeMs": 100,
+              "wallMs": 10100
+            },
+            {
+              "type": "wall_deadline_fired",
+              "targetWall": 10200,
+              "activeMs": 110,
+              "wallMs": 10250
+            },
+            {
+              "type": "terminal",
+              "outcome": {
+                "kind": "aborted",
+                "reason": {
+                  "targetWall": 10200,
+                  "name": "WallDeadlineError"
+                },
+                "attempts": 1,
+                "elapsedMs": 110
+              },
+              "activeMs": 110,
+              "wallMs": 10250
+            }
+          ],
+          "check": {
+            "ok": true,
+            "violations": [],
+            "summary": {
+              "terminalKind": "aborted",
+              "attemptsStarted": 1,
+              "lateRepliesObserved": 0,
+              "attemptsCancelled": 1
+            }
+          }
+        },
+        "suspendAcrossWallDeadlineAbortsOnResume": {
+          "outcome": {
+            "kind": "aborted",
+            "reason": {
+              "targetWall": 10200,
+              "name": "WallDeadlineError"
+            },
+            "attempts": 1,
+            "elapsedMs": 50,
+            "reasonName": "WallDeadlineError"
+          },
+          "trace": [
+            {
+              "type": "attempt_start",
+              "attempt": 1,
+              "activeMs": 0,
+              "wallMs": 10000
+            },
+            {
+              "type": "wall_deadline_fired",
+              "targetWall": 10200,
+              "activeMs": 50,
+              "wallMs": 10350
+            },
+            {
+              "type": "attempt_cancelled",
+              "attempt": 1,
+              "activeMs": 50,
+              "wallMs": 10350
+            },
+            {
+              "type": "terminal",
+              "outcome": {
+                "kind": "aborted",
+                "reason": {
+                  "targetWall": 10200,
+                  "name": "WallDeadlineError"
+                },
+                "attempts": 1,
+                "elapsedMs": 50
+              },
+              "activeMs": 50,
+              "wallMs": 10350
+            }
+          ],
+          "check": {
+            "ok": true,
+            "violations": [],
+            "summary": {
+              "terminalKind": "aborted",
+              "attemptsStarted": 1,
+              "lateRepliesObserved": 0,
+              "attemptsCancelled": 1
+            }
+          }
+        }
+      },
+      "@apackdev/clock/exact-clock": {
+        "earlySuccessCancelsDeadline": {
+          "outcome": {
+            "kind": "succeeded",
+            "value": "fast-ok",
+            "attempt": 1,
+            "elapsedMs": 40
+          },
+          "check": {
+            "ok": true,
+            "violations": [],
+            "summary": {
+              "terminalKind": "succeeded",
+              "attemptsStarted": 1,
+              "lateRepliesObserved": 0,
+              "attemptsCancelled": 0
+            }
+          }
+        },
+        "wallJumpMidBackoffAborts": {
+          "outcome": {
+            "kind": "aborted",
+            "reason": {
+              "targetWall": 10200,
+              "name": "WallDeadlineError"
+            },
+            "attempts": 1,
+            "elapsedMs": 110,
+            "reasonName": "WallDeadlineError"
+          },
+          "trace": [
+            {
+              "type": "attempt_start",
+              "attempt": 1,
+              "activeMs": 0,
+              "wallMs": 10000
+            },
+            {
+              "type": "attempt_timeout",
+              "attempt": 1,
+              "activeMs": 100,
+              "wallMs": 10100
+            },
+            {
+              "type": "attempt_cancelled",
+              "attempt": 1,
+              "activeMs": 100,
+              "wallMs": 10100
+            },
+            {
+              "type": "retry_scheduled",
+              "attempt": 2,
+              "delayMs": 50,
+              "activeMs": 100,
+              "wallMs": 10100
+            },
+            {
+              "type": "wall_deadline_fired",
+              "targetWall": 10200,
+              "activeMs": 110,
+              "wallMs": 10250
+            },
+            {
+              "type": "terminal",
+              "outcome": {
+                "kind": "aborted",
+                "reason": {
+                  "targetWall": 10200,
+                  "name": "WallDeadlineError"
+                },
+                "attempts": 1,
+                "elapsedMs": 110
+              },
+              "activeMs": 110,
+              "wallMs": 10250
+            }
+          ],
+          "check": {
+            "ok": true,
+            "violations": [],
+            "summary": {
+              "terminalKind": "aborted",
+              "attemptsStarted": 1,
+              "lateRepliesObserved": 0,
+              "attemptsCancelled": 1
+            }
+          }
+        },
+        "suspendAcrossWallDeadlineAbortsOnResume": {
+          "outcome": {
+            "kind": "aborted",
+            "reason": {
+              "targetWall": 10200,
+              "name": "WallDeadlineError"
+            },
+            "attempts": 1,
+            "elapsedMs": 50,
+            "reasonName": "WallDeadlineError"
+          },
+          "trace": [
+            {
+              "type": "attempt_start",
+              "attempt": 1,
+              "activeMs": 0,
+              "wallMs": 10000
+            },
+            {
+              "type": "wall_deadline_fired",
+              "targetWall": 10200,
+              "activeMs": 50,
+              "wallMs": 10350
+            },
+            {
+              "type": "attempt_cancelled",
+              "attempt": 1,
+              "activeMs": 50,
+              "wallMs": 10350
+            },
+            {
+              "type": "terminal",
+              "outcome": {
+                "kind": "aborted",
+                "reason": {
+                  "targetWall": 10200,
+                  "name": "WallDeadlineError"
+                },
+                "attempts": 1,
+                "elapsedMs": 50
+              },
+              "activeMs": 50,
+              "wallMs": 10350
+            }
+          ],
+          "check": {
+            "ok": true,
+            "violations": [],
+            "summary": {
+              "terminalKind": "aborted",
+              "attemptsStarted": 1,
+              "lateRepliesObserved": 0,
+              "attemptsCancelled": 1
+            }
+          }
+        }
+      }
+    }
+  },
+  "negativeComparison": {
+    "case1VirtualJumpDoesNotTriggerAmbientTimeout": {
+      "injectedNowAfterJumpMs": 500,
+      "timeoutMs": 100,
+      "settledAfterVirtualJump": false
+    },
+    "case2AmbientTimeoutFiresWithZeroInjectedElapsed": {
+      "timeoutMs": 15,
+      "observedInjectedElapsedMs": 0,
+      "realHostElapsedMs": 16.64
+    }
+  }
+}
