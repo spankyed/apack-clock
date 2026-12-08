@@ -179,6 +179,33 @@ describe('scripts/mutation-gate.mjs', () => {
       assert.equal(timedOut.rawStryker.timeout, 1)
       assert.equal(timedOut.rawStryker.survived, 0)
       assert.equal(timedOut.matchedEquivalents[0].rawStatus, 'Timeout')
+
+      // Vitest per-test timeout reported by Stryker as Killed with "Test timed out in ...ms." is also a timeout artifact,
+      // not an assertion kill; rawStryker.killed remains unmodified while the equivalent is accepted.
+      const vitestTimeoutReport = {
+        schemaVersion: '1',
+        files: {
+          'src/sample.ts': {
+            language: 'ts',
+            source: SAMPLE_SOURCE,
+            mutants: [
+              {
+                id: '1',
+                mutatorName: 'EqualityOperator',
+                replacement: 'a >= b',
+                location: EQ_LOC,
+                status: 'Killed',
+                statusReason: 'Test timed out in 60000ms.\nIf this is a long-running test, pass a timeout value.',
+              },
+            ],
+          },
+        },
+      }
+      fs.writeFileSync(path.join(fx.dir, 'reports/mutation/mutation.json'), JSON.stringify(vitestTimeoutReport, null, 2), 'utf8')
+      const vitestTimedOut = evaluateMutationGate({ rootDir: fx.dir, expectedFiles: ['src/sample.ts'], variant: 'clock' })
+      assert.equal(vitestTimedOut.passed, true, vitestTimedOut.errors.join('\n'))
+      assert.equal(vitestTimedOut.rawStryker.killed, 1)
+      assert.equal(vitestTimedOut.matchedEquivalents[0].rawStatus, 'Killed (test timeout)')
     } finally {
       fx.cleanup()
     }

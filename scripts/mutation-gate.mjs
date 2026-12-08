@@ -18,6 +18,7 @@ export const DEFAULT_SUMMARY_PATH = 'reports/mutation/gate-summary.json'
 export const DEFAULT_LEDGER_PATH = 'mutation-equivalents.json'
 
 const STRYKER_DIRECTIVE_PATTERN = /(?:\/\/|\/\*)\s*Stryker\s+disable\b/i
+const TEST_TIMEOUT_REASON_PATTERN = /\bTest timed out in \d+ms\b/i
 const VALID_VARIANTS = new Set(['all', ...Object.keys(VARIANT_MUTATED_FILES)])
 
 export const normalizeRelPath = (filePath) => filePath.replaceAll('\\', '/').replace(/^\.\//, '')
@@ -371,7 +372,23 @@ export const evaluateMutationGate = ({
           counts.killed++
           fileCounts.killed++
           if (allow) {
-            matchedStatusByKey.set(key, 'Killed')
+            if (typeof mutant.statusReason === 'string' && TEST_TIMEOUT_REASON_PATTERN.test(mutant.statusReason)) {
+              const originalSlice = extractLocationText(reportSource, mutant.location)
+              if (originalSlice === allow.original) {
+                matchedStatusByKey.set(key, 'Timeout')
+                matchedEquivalents.push({
+                  file,
+                  location: mutant.location,
+                  mutatorName: mutant.mutatorName,
+                  original: allow.original,
+                  replacement: mutant.replacement,
+                  rawStatus: 'Killed (test timeout)',
+                  reason: allow.reason,
+                })
+              }
+            } else {
+              matchedStatusByKey.set(key, 'Killed')
+            }
           }
           break
         case 'Timeout': {
@@ -564,7 +581,7 @@ const main = () => {
   if (result.rawStryker) {
     const r = result.rawStryker
     const matchedSurvived = result.matchedEquivalents.filter((m) => m.rawStatus === 'Survived').length
-    const matchedTimeout = result.matchedEquivalents.filter((m) => m.rawStatus === 'Timeout').length
+    const matchedTimeout = result.matchedEquivalents.filter((m) => m.rawStatus !== 'Survived').length
     console.log(
       `Mutation gate (${result.variant}): raw Stryker score ${r.mutationScorePercent.toFixed(2)}% ` +
       `(killed=${r.killed}, timeout=${r.timeout}, survived=${r.survived}, ignored=${r.ignored}, noCoverage=${r.noCoverage}, total=${r.total}); ` +
