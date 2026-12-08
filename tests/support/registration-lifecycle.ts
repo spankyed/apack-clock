@@ -896,6 +896,53 @@ export const defineDeadlineRegistrationLifecycleTests = (
         host.close()
       }
     })
+
+    it('does not disarm an active timer reentrantly from after() while suspend() is inside look()', () => {
+      const events: string[] = []
+      let reenter = false
+      let host!: DeadlineVariantClockController
+      host = createController({
+        monotonic: () => 0,
+        wall: () => {
+          if (reenter) {
+            reenter = false
+            events.push('wall:before-after')
+            host.clock.after(10, () => {})
+            events.push('wall:after-done')
+          }
+          return 1_000
+        },
+        turn: () => {},
+        timer: () => () => { events.push('timer:cancel') },
+      })
+      host.clock.until(1_100, () => {})
+      reenter = true
+      host.suspend()
+      expect(events).toEqual(['wall:before-after', 'wall:after-done', 'timer:cancel'])
+      expect(host.waiting()).toBe(2)
+      host.close()
+
+      // Even if suspend()'s finally disarm() throws, the reentrantly admitted after() wait stays registered.
+      let reenterThrow = false
+      let throwHost!: DeadlineVariantClockController
+      throwHost = createController({
+        monotonic: () => 0,
+        wall: () => {
+          if (reenterThrow) {
+            reenterThrow = false
+            throwHost.clock.after(10, () => {})
+          }
+          return 1_000
+        },
+        turn: () => {},
+        timer: () => () => { throw new Error('cancel-boom') },
+      })
+      throwHost.clock.until(1_100, () => {})
+      reenterThrow = true
+      expect(() => throwHost.suspend()).toThrow('cancel-boom')
+      expect(throwHost.waiting()).toBe(2)
+      throwHost.close()
+    })
   })
 }
 

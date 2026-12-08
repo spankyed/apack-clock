@@ -18,34 +18,48 @@ export const DEFAULT_SUMMARY_PATH = 'reports/mutation/gate-summary.json'
 export const DEFAULT_LEDGER_PATH = 'mutation-equivalents.json'
 
 const STRYKER_DIRECTIVE_PATTERN = /(?:\/\/|\/\*)\s*Stryker\s+disable\b/i
-const TEST_TIMEOUT_REASON_PATTERN = /\bTest timed out in \d+ms\b/i
+const TEST_TIMEOUT_REASON_PATTERN = /^Test timed out in \d+ms\.(?:\r?\n|$)/
 const VALID_VARIANTS = new Set(['all', ...Object.keys(VARIANT_MUTATED_FILES)])
 
 export const normalizeRelPath = (filePath) => filePath.replaceAll('\\', '/').replace(/^\.\//, '')
+
+export const isCanonicalRelPath = (filePath) =>
+  typeof filePath === 'string' &&
+  filePath.length > 0 &&
+  !filePath.startsWith('/') &&
+  !filePath.startsWith('./') &&
+  !filePath.includes('\\') &&
+  !filePath.includes('//') &&
+  !filePath.split('/').some((seg) => seg === '' || seg === '.' || seg === '..')
 
 export const normalizeLf = (text) => text.replaceAll('\r\n', '\n')
 
 export const computeSourceSha256 = (sourceText) =>
   createHash('sha256').update(normalizeLf(sourceText), 'utf8').digest('hex')
 
-/** Extracts the exact substring addressed by a Stryker 1-based `{ start: { line, column }, end: { line, column } }` range. */
-export const extractLocationText = (sourceText, location) => {
-  const lines = normalizeLf(sourceText).split('\n')
+const isValidLocationShape = (location) => {
   const startLine = location?.start?.line
   const startCol = location?.start?.column
   const endLine = location?.end?.line
   const endCol = location?.end?.column
-  if (
-    !Number.isInteger(startLine) || !Number.isInteger(startCol) ||
-    !Number.isInteger(endLine) || !Number.isInteger(endCol) ||
-    startLine < 1 || endLine < startLine || endLine > lines.length ||
-    startCol < 1 || endCol < 1
-  ) {
-    return undefined
-  }
+  return (
+    Number.isInteger(startLine) && Number.isInteger(startCol) &&
+    Number.isInteger(endLine) && Number.isInteger(endCol) &&
+    startLine >= 1 && startCol >= 1 && endLine >= startLine && endCol >= 1 &&
+    (endLine > startLine || endCol > startCol)
+  )
+}
+
+/** Extracts the exact substring addressed by a Stryker 1-based `{ start: { line, column }, end: { line, column } }` range. */
+export const extractLocationText = (sourceText, location) => {
+  if (!isValidLocationShape(location)) return undefined
+  const lines = normalizeLf(sourceText).split('\n')
+  const { line: startLine, column: startCol } = location.start
+  const { line: endLine, column: endCol } = location.end
+  if (endLine > lines.length) return undefined
   if (startLine === endLine) {
     const line = lines[startLine - 1]
-    if (startCol - 1 > line.length || endCol - 1 > line.length || endCol < startCol) return undefined
+    if (startCol - 1 > line.length || endCol - 1 > line.length) return undefined
     return line.slice(startCol - 1, endCol - 1)
   }
   const first = lines[startLine - 1]
@@ -76,6 +90,29 @@ export const allowedFilesForVariant = (variant) => {
   return [...expected, ...barrels]
 }
 
+const walkTsFiles = (dir, rootDir, out = []) => {
+  if (!fs.existsSync(dir)) return out
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name)
+    if (entry.isDirectory()) walkTsFiles(full, rootDir, out)
+    else if (entry.isFile() && entry.name.endsWith('.ts')) out.push(normalizeRelPath(path.relative(rootDir, full)))
+  }
+  return out
+}
+
+const discoverDiskVariantFiles = (rootDir, variant) => {
+  if (variant === 'clock') {
+    const srcDir = path.join(rootDir, 'src')
+    if (!fs.existsSync(srcDir)) return []
+    return fs.readdirSync(srcDir, { withFileTypes: true })
+      .filter((e) => e.isFile() && e.name.endsWith('.ts'))
+      .map((e) => `src/${e.name}`)
+  }
+  if (variant === 'deadline-clock') return walkTsFiles(path.join(rootDir, 'src', 'deadline-clock'), rootDir)
+  if (variant === 'exact-clock') return walkTsFiles(path.join(rootDir, 'src', 'exact-clock'), rootDir)
+  return walkTsFiles(path.join(rootDir, 'src'), rootDir)
+}
+
 export const mutantKey = (file, location, mutatorName, replacement) =>
   JSON.stringify([
     normalizeRelPath(file),
@@ -86,6 +123,12 @@ export const mutantKey = (file, location, mutatorName, replacement) =>
     mutatorName ?? null,
     replacement ?? null,
   ])
+
+const isSingleTestTimeout = (mutant) =>
+  Array.isArray(mutant?.killedBy) &&
+  mutant.killedBy.length === 1 &&
+  typeof mutant.statusReason === 'string' &&
+  TEST_TIMEOUT_REASON_PATTERN.test(mutant.statusReason.trim())
 
 const formatLoc = (loc) =>
   loc?.start && loc?.end ? `${loc.start.line}:${loc.start.column}-${loc.end.line}:${loc.end.column}` : 'unknown'
@@ -109,9 +152,25 @@ const readStrykerVersion = (rootDir) => {
   }
 }
 
+const emptyGateResult = ({ variant, scopeFiles, errors, fingerprintMismatches = [], directiveViolations = [], scopeViolations = [] }) => ({
+  passed: false,
+  variant,
+  scopeFiles,
+  rawStryker: null,
+  matchedEquivalents: [],
+  unexpectedSurvivors: [],
+  unexpectedIgnored: [],
+  unexpectedIncomplete: [],
+  staleEquivalents: [],
+  fingerprintMismatches,
+  directiveViolations,
+  scopeViolations,
+  errors,
+})
+
 /**
- * Validates `mutation-equivalents.json` against source files on disk (schema, SHA-256 fingerprints,
- * exact source slices, no duplicates/orphans, and no forbidden `Stryker disable` directives).
+ * Validates `mutation-equivalents.json` against source files on disk (schema, canonical paths, SHA-256 fingerprints,
+ * exact source slices, no duplicates/orphans/no-ops, no unlisted `src/` files, and no forbidden `Stryker disable` directives).
  */
 export const validateLedger = ({
   rootDir,
@@ -121,8 +180,9 @@ export const validateLedger = ({
   allowedFiles,
 }) => {
   const errors = []
+  const customScope = expectedFiles !== undefined
   const scopeFiles = (expectedFiles ?? expectedFilesForVariant(variant)).map(normalizeRelPath)
-  const scanFiles = (allowedFiles ?? (expectedFiles ? expectedFiles : allowedFilesForVariant(variant))).map(normalizeRelPath)
+  const scanFiles = (allowedFiles ?? (customScope ? expectedFiles : allowedFilesForVariant(variant))).map(normalizeRelPath)
   const scopeSet = new Set(scanFiles)
   const absLedger = path.resolve(rootDir, ledgerPath)
 
@@ -141,12 +201,43 @@ export const validateLedger = ({
 
   const fingerprintMismatches = []
   const directiveViolations = []
+  const scopeViolations = []
   const ledgerEntriesByKey = new Map()
   const scopedLedgerEntries = []
 
+  // When running against the real repository layout (not a synthetic fixture override), verify no unlisted `src/` files exist.
+  if (!customScope) {
+    for (const diskFile of discoverDiskVariantFiles(rootDir, variant).sort()) {
+      if (!scopeSet.has(diskFile)) {
+        const msg = `Unlisted source file in ${variant} scope (add to stryker.config.mjs VARIANT_MUTATED_FILES/VARIANT_BARREL_FILES): ${diskFile}`
+        scopeViolations.push(msg)
+        errors.push(msg)
+      }
+    }
+  }
+
+  const scanDirectives = () => {
+    for (const file of scanFiles) {
+      const source = readDiskFile(file)
+      if (source === undefined) {
+        errors.push(`Scoped source file missing on disk: ${file}`)
+        continue
+      }
+      const lines = source.split('\n')
+      lines.forEach((line, idx) => {
+        if (STRYKER_DIRECTIVE_PATTERN.test(line)) {
+          const msg = `${file}:${idx + 1}: forbidden Stryker disable directive: ${line.trim()}`
+          directiveViolations.push(msg)
+          errors.push(msg)
+        }
+      })
+    }
+  }
+
   if (!fs.existsSync(absLedger)) {
     errors.push(`Missing equivalence ledger: ${ledgerPath}`)
-    return { valid: false, scopeFiles, scopeSet, errors, fingerprintMismatches, directiveViolations, ledgerEntriesByKey, scopedLedgerEntries, readDiskFile, diskHashes }
+    scanDirectives()
+    return { valid: false, scopeFiles, scanFiles, scopeSet, errors, fingerprintMismatches, directiveViolations, scopeViolations, ledgerEntriesByKey, scopedLedgerEntries, readDiskFile, diskHashes }
   }
 
   let ledger
@@ -154,18 +245,35 @@ export const validateLedger = ({
     ledger = JSON.parse(fs.readFileSync(absLedger, 'utf8'))
   } catch (error) {
     errors.push(`Invalid JSON in equivalence ledger ${ledgerPath}: ${error instanceof Error ? error.message : String(error)}`)
-    return { valid: false, scopeFiles, scopeSet, errors, fingerprintMismatches, directiveViolations, ledgerEntriesByKey, scopedLedgerEntries, readDiskFile, diskHashes }
+    scanDirectives()
+    return { valid: false, scopeFiles, scanFiles, scopeSet, errors, fingerprintMismatches, directiveViolations, scopeViolations, ledgerEntriesByKey, scopedLedgerEntries, readDiskFile, diskHashes }
   }
 
-  if (ledger?.schemaVersion !== 1 || !ledger.files || typeof ledger.files !== 'object' || !Array.isArray(ledger.equivalents)) {
-    errors.push(`Invalid equivalence ledger schema in ${ledgerPath}: expected schemaVersion 1, files map, and equivalents array`)
-    return { valid: false, scopeFiles, scopeSet, errors, fingerprintMismatches, directiveViolations, ledgerEntriesByKey, scopedLedgerEntries, readDiskFile, diskHashes }
+  if (ledger?.schemaVersion !== 1 || !ledger.files || typeof ledger.files !== 'object' || Array.isArray(ledger.files) || !Array.isArray(ledger.equivalents)) {
+    errors.push(`Invalid equivalence ledger schema in ${ledgerPath}: expected schemaVersion 1, files object, and equivalents array`)
+    scanDirectives()
+    return { valid: false, scopeFiles, scanFiles, scopeSet, errors, fingerprintMismatches, directiveViolations, scopeViolations, ledgerEntriesByKey, scopedLedgerEntries, readDiskFile, diskHashes }
   }
 
+  const allKnownFiles = customScope ? null : new Set(allowedFilesForVariant('all').map(normalizeRelPath))
   const ledgerFileFingerprints = new Map()
   const ledgerFileRefCounts = new Map()
   for (const [rawFile, meta] of Object.entries(ledger.files)) {
+    if (!isCanonicalRelPath(rawFile)) {
+      errors.push(`Ledger file path must be canonical POSIX relative path: ${JSON.stringify(rawFile)}`)
+      continue
+    }
     const file = normalizeRelPath(rawFile)
+    if (allKnownFiles && !allKnownFiles.has(file)) {
+      const msg = `Ledger file is not a known mutated source file: ${file}`
+      scopeViolations.push(msg)
+      errors.push(msg)
+      continue
+    }
+    if (ledgerFileFingerprints.has(file)) {
+      errors.push(`Duplicate ledger.files entry after normalization: ${file}`)
+      continue
+    }
     const expectedHash = meta?.sha256
     if (typeof expectedHash !== 'string' || !/^[0-9a-f]{64}$/.test(expectedHash)) {
       errors.push(`Ledger file ${file} has invalid sha256 fingerprint`)
@@ -188,12 +296,20 @@ export const validateLedger = ({
 
   for (let i = 0; i < ledger.equivalents.length; i++) {
     const entry = ledger.equivalents[i]
-    const file = normalizeRelPath(String(entry?.file ?? ''))
-    if (!file || !ledgerFileFingerprints.has(file)) {
-      errors.push(`Ledger entry #${i} references file ${JSON.stringify(entry?.file)} not listed in ledger.files`)
+    if (!isCanonicalRelPath(entry?.file)) {
+      errors.push(`Ledger entry #${i} file path must be canonical POSIX relative path: ${JSON.stringify(entry?.file)}`)
+      continue
+    }
+    const file = normalizeRelPath(entry.file)
+    if (!ledgerFileFingerprints.has(file)) {
+      errors.push(`Ledger entry #${i} references file ${JSON.stringify(entry.file)} not listed in ledger.files`)
       continue
     }
     ledgerFileRefCounts.set(file, (ledgerFileRefCounts.get(file) ?? 0) + 1)
+    if (!isValidLocationShape(entry.location)) {
+      errors.push(`Ledger entry #${i} (${file}) has invalid 1-based location: ${JSON.stringify(entry.location)}`)
+      continue
+    }
     if (typeof entry.mutatorName !== 'string' || entry.mutatorName.length === 0) {
       errors.push(`Ledger entry #${i} (${file}) is missing mutatorName`)
       continue
@@ -204,6 +320,10 @@ export const validateLedger = ({
     }
     if (typeof entry.replacement !== 'string' || entry.replacement.length === 0) {
       errors.push(`Ledger entry #${i} (${file}) is missing replacement`)
+      continue
+    }
+    if (entry.original === entry.replacement) {
+      errors.push(`Ledger entry #${i} (${file} ${formatLoc(entry.location)}) is a no-op (original equals replacement)`)
       continue
     }
     if (typeof entry.reason !== 'string' || entry.reason.trim().length < 10) {
@@ -237,21 +357,7 @@ export const validateLedger = ({
     }
   }
 
-  for (const file of scanFiles) {
-    const source = readDiskFile(file)
-    if (source === undefined) {
-      errors.push(`Scoped source file missing on disk: ${file}`)
-      continue
-    }
-    const lines = source.split('\n')
-    lines.forEach((line, idx) => {
-      if (STRYKER_DIRECTIVE_PATTERN.test(line)) {
-        const msg = `${file}:${idx + 1}: forbidden Stryker disable directive: ${line.trim()}`
-        directiveViolations.push(msg)
-        errors.push(msg)
-      }
-    })
-  }
+  scanDirectives()
 
   return {
     valid: errors.length === 0,
@@ -261,6 +367,7 @@ export const validateLedger = ({
     errors,
     fingerprintMismatches,
     directiveViolations,
+    scopeViolations,
     ledgerEntriesByKey,
     scopedLedgerEntries,
     readDiskFile,
@@ -281,12 +388,12 @@ export const evaluateMutationGate = ({
   allowedFiles,
 }) => {
   const checked = validateLedger({ rootDir, ledgerPath, variant, expectedFiles, allowedFiles })
-  const { scopeFiles, scopeSet, errors, fingerprintMismatches, directiveViolations, ledgerEntriesByKey, scopedLedgerEntries, readDiskFile, diskHashes } = checked
+  const { scopeFiles, scopeSet, errors, fingerprintMismatches, directiveViolations, scopeViolations, ledgerEntriesByKey, scopedLedgerEntries, readDiskFile, diskHashes } = checked
 
   const absReport = path.resolve(rootDir, reportPath)
   if (!fs.existsSync(absReport)) {
     errors.push(`Missing Stryker JSON report: ${reportPath}`)
-    return { passed: false, variant, scopeFiles, rawStryker: null, matchedEquivalents: [], errors }
+    return emptyGateResult({ variant, scopeFiles, errors, fingerprintMismatches, directiveViolations, scopeViolations })
   }
 
   let report
@@ -294,24 +401,59 @@ export const evaluateMutationGate = ({
     report = JSON.parse(fs.readFileSync(absReport, 'utf8'))
   } catch (error) {
     errors.push(`Invalid JSON in Stryker report ${reportPath}: ${error instanceof Error ? error.message : String(error)}`)
-    return { passed: false, variant, scopeFiles, rawStryker: null, matchedEquivalents: [], errors }
+    return emptyGateResult({ variant, scopeFiles, errors, fingerprintMismatches, directiveViolations, scopeViolations })
   }
 
-  if (!report?.files || typeof report.files !== 'object' || Object.keys(report.files).length === 0) {
+  if (typeof report?.schemaVersion !== 'string' || report.schemaVersion.length === 0) {
+    errors.push(`Stryker report ${reportPath} is missing schemaVersion`)
+  }
+  if (!report?.files || typeof report.files !== 'object' || Array.isArray(report.files) || Object.keys(report.files).length === 0) {
     errors.push(`Stryker report ${reportPath} contains no file results`)
-    return { passed: false, variant, scopeFiles, rawStryker: null, matchedEquivalents: [], errors }
+    return emptyGateResult({ variant, scopeFiles, errors, fingerprintMismatches, directiveViolations, scopeViolations })
   }
 
   const reportFiles = new Map()
   for (const [rawFile, fileReport] of Object.entries(report.files)) {
-    reportFiles.set(normalizeRelPath(rawFile), fileReport)
+    const file = normalizeRelPath(rawFile)
+    if (reportFiles.has(file)) {
+      const msg = `Duplicate file entry in Stryker report after path normalization: ${file}`
+      scopeViolations.push(msg)
+      errors.push(msg)
+      continue
+    }
+    reportFiles.set(file, fileReport)
   }
 
-  // Verify configured scope matches reported files and report source matches disk.
-  const scopeViolations = []
-  for (const file of reportFiles.keys()) {
+  // Verify configured scope matches reported files, every file carries source + mutants, and report source matches disk.
+  const requiredSet = new Set(scopeFiles)
+  for (const [file, fileReport] of reportFiles.entries()) {
     if (!scopeSet.has(file)) {
       const msg = `Unexpected out-of-scope file in Stryker report for variant ${variant}: ${file}`
+      scopeViolations.push(msg)
+      errors.push(msg)
+    }
+    if (typeof fileReport?.source !== 'string') {
+      const msg = `Stryker report missing source text for ${file}`
+      fingerprintMismatches.push(msg)
+      errors.push(msg)
+    } else {
+      const diskSource = readDiskFile(file)
+      if (diskSource !== undefined) {
+        const reportHash = computeSourceSha256(fileReport.source)
+        const diskHash = diskHashes.get(file)
+        if (reportHash !== diskHash) {
+          const msg = `Stale Stryker report for ${file}: report sha256 ${reportHash.slice(0, 12)} != disk ${diskHash.slice(0, 12)}`
+          fingerprintMismatches.push(msg)
+          errors.push(msg)
+        }
+      }
+    }
+    if (!Array.isArray(fileReport?.mutants)) {
+      const msg = `Stryker report missing mutants array for ${file}`
+      scopeViolations.push(msg)
+      errors.push(msg)
+    } else if (requiredSet.has(file) && fileReport.mutants.length === 0) {
+      const msg = `Stryker report has 0 mutants for required mutated file ${file}`
       scopeViolations.push(msg)
       errors.push(msg)
     }
@@ -321,18 +463,6 @@ export const evaluateMutationGate = ({
       const msg = `Expected file missing from Stryker report for variant ${variant}: ${file}`
       scopeViolations.push(msg)
       errors.push(msg)
-      continue
-    }
-    const reportSource = reportFiles.get(file)?.source
-    const diskSource = readDiskFile(file)
-    if (typeof reportSource === 'string' && diskSource !== undefined) {
-      const reportHash = computeSourceSha256(reportSource)
-      const diskHash = diskHashes.get(file)
-      if (reportHash !== diskHash) {
-        const msg = `Stale Stryker report for ${file}: report sha256 ${reportHash.slice(0, 12)} != disk ${diskHash.slice(0, 12)}`
-        fingerprintMismatches.push(msg)
-        errors.push(msg)
-      }
     }
   }
 
@@ -356,10 +486,36 @@ export const evaluateMutationGate = ({
   const matchedEquivalents = []
   const matchedStatusByKey = new Map()
 
+  const recordAllowMatch = (key, normalizedStatus, entry, mutant, rawStatus, reportSource) => {
+    if (matchedStatusByKey.has(key)) {
+      errors.push(`Duplicate mutant in Stryker report for allowlisted key ${entry.file} ${formatLoc(mutant.location)} [${mutant.mutatorName}]`)
+      return false
+    }
+    const originalSlice = typeof reportSource === 'string' ? extractLocationText(reportSource, mutant.location) : undefined
+    if (originalSlice !== entry.original) {
+      errors.push(
+        `Report source slice mismatch for allowlisted equivalent ${entry.file} ${formatLoc(mutant.location)}: ledger expects ${JSON.stringify(entry.original)}, report has ${JSON.stringify(originalSlice)}`,
+      )
+      matchedStatusByKey.set(key, 'Mismatch')
+      return false
+    }
+    matchedStatusByKey.set(key, normalizedStatus)
+    matchedEquivalents.push({
+      file: entry.file,
+      location: mutant.location,
+      mutatorName: mutant.mutatorName,
+      original: entry.original,
+      replacement: mutant.replacement,
+      rawStatus,
+      reason: entry.reason,
+    })
+    return true
+  }
+
   for (const [file, fileReport] of [...reportFiles.entries()].sort(([a], [b]) => a.localeCompare(b))) {
     const mutants = Array.isArray(fileReport?.mutants) ? fileReport.mutants : []
     const fileCounts = { total: 0, killed: 0, timeout: 0, survived: 0, noCoverage: 0, ignored: 0, other: 0 }
-    const reportSource = typeof fileReport?.source === 'string' ? fileReport.source : readDiskFile(file) ?? ''
+    const reportSource = typeof fileReport?.source === 'string' ? fileReport.source : undefined
 
     for (const mutant of mutants) {
       counts.total++
@@ -372,20 +528,10 @@ export const evaluateMutationGate = ({
           counts.killed++
           fileCounts.killed++
           if (allow) {
-            if (typeof mutant.statusReason === 'string' && TEST_TIMEOUT_REASON_PATTERN.test(mutant.statusReason)) {
-              const originalSlice = extractLocationText(reportSource, mutant.location)
-              if (originalSlice === allow.original) {
-                matchedStatusByKey.set(key, 'Timeout')
-                matchedEquivalents.push({
-                  file,
-                  location: mutant.location,
-                  mutatorName: mutant.mutatorName,
-                  original: allow.original,
-                  replacement: mutant.replacement,
-                  rawStatus: 'Killed (test timeout)',
-                  reason: allow.reason,
-                })
-              }
+            if (isSingleTestTimeout(mutant)) {
+              recordAllowMatch(key, 'Timeout', allow, mutant, 'Killed (test timeout)', reportSource)
+            } else if (matchedStatusByKey.has(key)) {
+              errors.push(`Duplicate mutant in Stryker report for allowlisted key ${file} ${formatLoc(mutant.location)} [${mutant.mutatorName}]`)
             } else {
               matchedStatusByKey.set(key, 'Killed')
             }
@@ -395,37 +541,19 @@ export const evaluateMutationGate = ({
           counts.timeout++
           fileCounts.timeout++
           if (allow) {
-            const originalSlice = extractLocationText(reportSource, mutant.location)
-            if (originalSlice === allow.original) {
-              matchedStatusByKey.set(key, 'Timeout')
-              matchedEquivalents.push({
-                file,
-                location: mutant.location,
-                mutatorName: mutant.mutatorName,
-                original: allow.original,
-                replacement: mutant.replacement,
-                rawStatus: 'Timeout',
-                reason: allow.reason,
-              })
-            }
+            recordAllowMatch(key, 'Timeout', allow, mutant, 'Timeout', reportSource)
           }
           break
         }
         case 'Survived': {
           counts.survived++
           fileCounts.survived++
-          const originalSlice = extractLocationText(reportSource, mutant.location)
-          if (allow && originalSlice === allow.original) {
-            matchedStatusByKey.set(key, 'Survived')
-            matchedEquivalents.push({
-              file,
-              location: mutant.location,
-              mutatorName: mutant.mutatorName,
-              original: allow.original,
-              replacement: mutant.replacement,
-              rawStatus: 'Survived',
-              reason: allow.reason,
-            })
+          const originalSlice = typeof reportSource === 'string' ? extractLocationText(reportSource, mutant.location) : undefined
+          if (allow) {
+            if (!recordAllowMatch(key, 'Survived', allow, mutant, 'Survived', reportSource)) {
+              const desc = `${file} ${formatLoc(mutant.location)} [${mutant.mutatorName}] ${JSON.stringify(originalSlice)} -> ${JSON.stringify(mutant.replacement)}`
+              unexpectedSurvivors.push(desc)
+            }
           } else {
             const desc = `${file} ${formatLoc(mutant.location)} [${mutant.mutatorName}] ${JSON.stringify(originalSlice)} -> ${JSON.stringify(mutant.replacement)}`
             unexpectedSurvivors.push(desc)
@@ -436,6 +564,7 @@ export const evaluateMutationGate = ({
         case 'Ignored': {
           counts.ignored++
           fileCounts.ignored++
+          if (allow && !matchedStatusByKey.has(key)) matchedStatusByKey.set(key, 'Ignored')
           const desc = `${file} ${formatLoc(mutant.location)} [${mutant.mutatorName}] -> ${JSON.stringify(mutant.replacement)} (${mutant.statusReason ?? 'ignored'})`
           unexpectedIgnored.push(desc)
           errors.push(`Unexpected ignored mutant: ${desc}`)
@@ -444,6 +573,7 @@ export const evaluateMutationGate = ({
         case 'NoCoverage': {
           counts.noCoverage++
           fileCounts.noCoverage++
+          if (allow && !matchedStatusByKey.has(key)) matchedStatusByKey.set(key, 'NoCoverage')
           const desc = `${file} ${formatLoc(mutant.location)} [${mutant.mutatorName}] -> ${JSON.stringify(mutant.replacement)}`
           unexpectedIncomplete.push(`NoCoverage: ${desc}`)
           errors.push(`Uncovered mutant (NoCoverage): ${desc}`)
@@ -456,6 +586,7 @@ export const evaluateMutationGate = ({
           else if (status === 'RuntimeError') counts.runtimeError++
           else counts.pending++
           fileCounts.other++
+          if (allow && !matchedStatusByKey.has(key)) matchedStatusByKey.set(key, status)
           const desc = `${status}: ${file} ${formatLoc(mutant.location)} [${mutant.mutatorName}] -> ${JSON.stringify(mutant.replacement)}`
           unexpectedIncomplete.push(desc)
           errors.push(`Incomplete/errored mutant: ${desc}`)
@@ -464,6 +595,7 @@ export const evaluateMutationGate = ({
         default: {
           counts.unknown++
           fileCounts.other++
+          if (allow && !matchedStatusByKey.has(key)) matchedStatusByKey.set(key, 'Unknown')
           const desc = `Unknown status ${JSON.stringify(status)}: ${file} ${formatLoc(mutant.location)}`
           unexpectedIncomplete.push(desc)
           errors.push(desc)
@@ -474,12 +606,13 @@ export const evaluateMutationGate = ({
   }
 
   // 5. Reject exclusion drift: every scoped ledger entry must match an existing Survived or Timeout mutant in this run.
-  // An equivalent mutant cannot be Killed by a deterministic assertion test; Timeout is permitted because slow proof
-  // suites can hit Stryker's timeoutMS without implying a behavioral difference.
+  // An equivalent mutant cannot be Killed by a deterministic assertion test; Timeout (including a single-test Vitest
+  // timeout) is permitted because slow proof suites can hit timeouts without implying a behavioral difference.
+  // Non-detected invalid statuses (Ignored, NoCoverage, errors) already failed in step 4 and are not mislabeled as missing.
   const staleEquivalents = []
   for (const entry of scopedLedgerEntries) {
     const observed = matchedStatusByKey.get(entry.key)
-    if (observed !== 'Survived' && observed !== 'Timeout') {
+    if (observed === undefined || observed === 'Killed') {
       const why = observed === 'Killed' ? 'was killed by tests (not equivalent)' : 'not found in Stryker report'
       const desc = `${entry.file} ${formatLoc(entry.location)} [${entry.mutatorName}] ${JSON.stringify(entry.original)} -> ${JSON.stringify(entry.replacement)} (${why})`
       staleEquivalents.push(desc)
@@ -519,7 +652,7 @@ export const evaluateMutationGate = ({
   }
 }
 
-const parseArgs = (argv) => {
+export const parseArgs = (argv) => {
   const opts = {
     reportPath: DEFAULT_REPORT_PATH,
     ledgerPath: DEFAULT_LEDGER_PATH,
@@ -527,20 +660,33 @@ const parseArgs = (argv) => {
     variant: process.env.CLOCK_VARIANT ?? 'all',
     rootDir: path.resolve(import.meta.dirname, '..'),
   }
+  const valueFlags = new Set(['--report', '--ledger', '--summary', '--variant', '--root'])
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
-    if (arg === '--report' && argv[i + 1]) opts.reportPath = argv[++i]
-    else if (arg === '--ledger' && argv[i + 1]) opts.ledgerPath = argv[++i]
-    else if (arg === '--summary' && argv[i + 1]) opts.summaryPath = argv[++i]
-    else if (arg === '--variant' && argv[i + 1]) opts.variant = argv[++i]
-    else if (arg === '--root' && argv[i + 1]) opts.rootDir = path.resolve(argv[++i])
-    else throw new Error(`Unknown argument: ${arg}`)
+    if (!valueFlags.has(arg)) throw new Error(`Unknown argument: ${arg}`)
+    const next = argv[i + 1]
+    if (next === undefined || next === '' || next.startsWith('--')) {
+      throw new Error(`Missing value for ${arg}`)
+    }
+    i++
+    if (arg === '--report') opts.reportPath = next
+    else if (arg === '--ledger') opts.ledgerPath = next
+    else if (arg === '--summary') opts.summaryPath = next
+    else if (arg === '--variant') opts.variant = next
+    else if (arg === '--root') opts.rootDir = path.resolve(next)
   }
+  expectedFilesForVariant(opts.variant)
   return opts
 }
 
 const main = () => {
-  const opts = parseArgs(process.argv.slice(2))
+  let opts
+  try {
+    opts = parseArgs(process.argv.slice(2))
+  } catch (error) {
+    console.error(`Mutation gate CLI error: ${error instanceof Error ? error.message : String(error)}`)
+    process.exit(1)
+  }
   const result = evaluateMutationGate(opts)
   const provenance = {
     ...readGitProvenance(opts.rootDir),
@@ -563,13 +709,13 @@ const main = () => {
       passed: result.passed,
       allowlistedEquivalentsMatched: result.matchedEquivalents.length,
       matchedEquivalents: result.matchedEquivalents,
-      unexpectedSurvivors: result.unexpectedSurvivors ?? [],
-      unexpectedIgnored: result.unexpectedIgnored ?? [],
-      unexpectedIncomplete: result.unexpectedIncomplete ?? [],
-      staleEquivalents: result.staleEquivalents ?? [],
-      fingerprintMismatches: result.fingerprintMismatches ?? [],
-      directiveViolations: result.directiveViolations ?? [],
-      scopeViolations: result.scopeViolations ?? [],
+      unexpectedSurvivors: result.unexpectedSurvivors,
+      unexpectedIgnored: result.unexpectedIgnored,
+      unexpectedIncomplete: result.unexpectedIncomplete,
+      staleEquivalents: result.staleEquivalents,
+      fingerprintMismatches: result.fingerprintMismatches,
+      directiveViolations: result.directiveViolations,
+      scopeViolations: result.scopeViolations,
       errors: result.errors,
     },
   }

@@ -70,17 +70,6 @@
       "reason": "Every admitted entry receives a unique strictly increasing order ticket (within the < 2^53 - 1 proof-domain bound), so a.order === b.order is unreachable for distinct heap entries and < is equivalent to <=."
     },
     {
-      "file": "src/deadline-clock/clock.ts",
-      "location": {
-        "start": { "line": 424, "column": 43 },
-        "end": { "line": 424, "column": 66 }
-      },
-      "mutatorName": "ConditionalExpression",
-      "original": "suspended !== undefined",
-      "replacement": "false",
-      "reason": "Outer arm() suspension fast-path is equivalent to the inner loop guard: while suspended, suspend() has already disarmed any timer (armed === undefined), rearm is false, and the inner `if (closed || suspended !== undefined) break` exits before any source read or timer call."
-    },
-    {
       "file": "src/deadline-clock/testing.ts",
       "location": {
         "start": { "line": 30, "column": 49 },
@@ -134,17 +123,6 @@
       "original": "latest !== said",
       "replacement": "true",
       "reason": "When latest === said, floatToExact(latest) recomputes the identical exact bigint already cached in saidExact; replacing the cache-skip guard with true is semantically equivalent (while false is killed by the unsuppressed branch and BlockStatement mutants)."
-    },
-    {
-      "file": "src/exact-clock/clock.ts",
-      "location": {
-        "start": { "line": 447, "column": 43 },
-        "end": { "line": 447, "column": 66 }
-      },
-      "mutatorName": "ConditionalExpression",
-      "original": "suspended !== undefined",
-      "replacement": "false",
-      "reason": "Outer arm() suspension fast-path is equivalent to the inner loop guard: while suspended, suspend() has already disarmed any timer (armed === undefined), rearm is false, and the inner `if (closed || suspended !== undefined) break` exits before any source read or timer call."
     },
     {
       "file": "src/exact-clock/clock.ts",
