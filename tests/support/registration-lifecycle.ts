@@ -1,0 +1,956 @@
+// Shared registration-reentrancy regression suite across all three clock controllers
+// (`@apackdev/clock`, `@apackdev/clock/deadline-clock`, `@apackdev/clock/exact-clock`).
+import { describe, expect, it } from 'vitest'
+import type { ClockSources } from '../../src/index.ts'
+import type { VariantClockController } from './conformance.ts'
+
+const isClockClosedError = (error: unknown): boolean =>
+  typeof error === 'object' && error !== null && 'name' in error && error.name === 'ClockClosedError'
+
+export const defineRegistrationLifecycleTests = (
+  name: string,
+  createController: (sources?: Partial<ClockSources>) => VariantClockController,
+): void => {
+  describe(`${name} — registration reentrancy & ownership`, () => {
+    it('settles sleep with exact abort reason and leaks no timer, wait, or listener when aborted during timer or turn registration', async () => {
+      // 1. Abort during timer registration (`sleep(1, { signal })`).
+      {
+        const aborter = new AbortController()
+        const reason = new Error('abort-during-timer')
+        let added = 0
+        let removed = 0
+        const origAdd = aborter.signal.addEventListener.bind(aborter.signal)
+        const origRemove = aborter.signal.removeEventListener.bind(aborter.signal)
+        aborter.signal.addEventListener = ((...args: Parameters<AbortSignal['addEventListener']>) => {
+          added++
+          return origAdd(...args)
+        }) as AbortSignal['addEventListener']
+        aborter.signal.removeEventListener = ((...args: Parameters<AbortSignal['removeEventListener']>) => {
+          removed++
+          return origRemove(...args)
+        }) as AbortSignal['removeEventListener']
+
+        let liveTimers = 0
+        let cancelCalls = 0
+        let lastRun: (() => void) | undefined
+        const host = createController({
+          monotonic: () => 0,
+          wall: () => 1_000,
+          timer: (_ms, run) => {
+            liveTimers++
+            lastRun = run
+            aborter.abort(reason)
+            let cancelled = false
+            return () => {
+              if (!cancelled) {
+                cancelled = true
+                liveTimers--
+                cancelCalls++
+              }
+            }
+          },
+          turn: () => {},
+        })
+
+        let caught: unknown
+        await host.clock.sleep(1, { signal: aborter.signal }).catch((err) => { caught = err })
+        expect(caught).toBe(reason)
+        expect(host.waiting()).toBe(0)
+        expect(liveTimers).toBe(0)
+        expect(cancelCalls).toBe(1)
+        expect(removed).toBe(added)
+        // Stale timer firing does nothing.
+        lastRun?.()
+        host.close()
+      }
+
+      // 2. Abort during turn registration (`sleep(0, { signal })`).
+      {
+        const aborter = new AbortController()
+        const reason = new Error('abort-during-turn')
+        const turns: Array<() => void> = []
+        const host = createController({
+          monotonic: () => 0,
+          wall: () => 1_000,
+          timer: () => () => {},
+          turn: (run) => {
+            turns.push(run)
+            aborter.abort(reason)
+          },
+        })
+
+        let caught: unknown
+        await host.clock.sleep(0, { signal: aborter.signal }).catch((err) => { caught = err })
+        expect(caught).toBe(reason)
+        expect(host.waiting()).toBe(0)
+        while (turns.length > 0) turns.shift()!()
+        expect(host.waiting()).toBe(0)
+        host.close()
+      }
+    })
+
+    it('cancels timer and settles sleep with ClockClosedError when closed during timer or turn registration', async () => {
+      // 1. Close during timer registration (`sleep(1)`).
+      {
+        let liveTimers = 0
+        let cancelCalls = 0
+        let host!: VariantClockController
+        host = createController({
+          monotonic: () => 0,
+          wall: () => 1_000,
+          timer: () => {
+            liveTimers++
+            host.close()
+            let cancelled = false
+            return () => {
+              if (!cancelled) {
+                cancelled = true
+                liveTimers--
+                cancelCalls++
+              }
+            }
+          },
+          turn: () => {},
+        })
+
+        let caught: unknown
+        await host.clock.sleep(1).catch((err) => { caught = err })
+        expect(isClockClosedError(caught)).toBe(true)
+        expect(host.waiting()).toBe(0)
+        expect(liveTimers).toBe(0)
+        expect(cancelCalls).toBe(1)
+        expect(() => host.clock.after(1, () => {})).toThrow()
+      }
+
+      // 2. Close during turn registration (`sleep(0)`).
+      {
+        const turns: Array<() => void> = []
+        let host!: VariantClockController
+        host = createController({
+          monotonic: () => 0,
+          wall: () => 1_000,
+          timer: () => () => {},
+          turn: (run) => {
+            turns.push(run)
+            host.close()
+          },
+        })
+
+        let caught: unknown
+        await host.clock.sleep(0).catch((err) => { caught = err })
+        expect(isClockClosedError(caught)).toBe(true)
+        expect(host.waiting()).toBe(0)
+        while (turns.length > 0) turns.shift()!()
+      }
+    })
+
+    it('handles suspend, suspend-then-resume, and head cancel during timer registration without ever holding two live timers', () => {
+      // 1. Suspend during timer registration cancels timer immediately and retains wait for later resume.
+      {
+        let mono = 0
+        let liveTimers = 0
+        let cancelCalls = 0
+        let armedRun: (() => void) | undefined
+        let didSuspend = false
+        let host!: VariantClockController
+        host = createController({
+          monotonic: () => mono,
+          wall: () => 1_000,
+          timer: (_ms, run) => {
+            liveTimers++
+            armedRun = run
+            if (!didSuspend) {
+              didSuspend = true
+              host.suspend()
+            }
+            let cancelled = false
+            return () => {
+              if (!cancelled) {
+                cancelled = true
+                liveTimers--
+                cancelCalls++
+              }
+            }
+          },
+          turn: () => {},
+        })
+
+        let ran = false
+        host.clock.after(10, () => { ran = true })
+        expect(liveTimers).toBe(0)
+        expect(cancelCalls).toBe(1)
+        expect(host.waiting()).toBe(1)
+
+        // Resume arms a fresh timer and dispatches when monotonic advances.
+        mono = 100
+        host.resume()
+        expect(liveTimers).toBe(1)
+        mono = 110
+        armedRun!()
+        expect(ran).toBe(true)
+        expect(host.waiting()).toBe(0)
+        host.close()
+      }
+
+      // 2. Suspend then resume during timer registration cancels old timer BEFORE creating replacement (maxLiveTimers === 1).
+      {
+        let mono = 0
+        let liveTimers = 0
+        let maxLiveTimers = 0
+        let nextTimerId = 0
+        const events: string[] = []
+        let armedRun: (() => void) | undefined
+        let host!: VariantClockController
+        host = createController({
+          monotonic: () => mono,
+          wall: () => 1_000,
+          timer: (_ms, run) => {
+            const id = ++nextTimerId
+            liveTimers++
+            maxLiveTimers = Math.max(maxLiveTimers, liveTimers)
+            events.push(`create:${id}`)
+            armedRun = run
+            if (id === 1) {
+              host.suspend()
+              mono = 5
+              host.resume()
+            }
+            let cancelled = false
+            return () => {
+              if (!cancelled) {
+                cancelled = true
+                liveTimers--
+                events.push(`cancel:${id}`)
+              }
+            }
+          },
+          turn: () => {},
+        })
+
+        let ran = false
+        host.clock.after(10, () => { ran = true })
+        expect(maxLiveTimers).toBe(1)
+        expect(liveTimers).toBe(1)
+        expect(events).toEqual(['create:1', 'cancel:1', 'create:2'])
+        mono = 15
+        armedRun!()
+        expect(ran).toBe(true)
+        expect(host.waiting()).toBe(0)
+        host.close()
+      }
+
+      // 3. Cancelling head during resume()'s timer registration cancels the timer and leaves 0 live timers.
+      {
+        let liveTimers = 0
+        let cancelCalls = 0
+        let cancelHead: (() => void) | undefined
+        const host = createController({
+          monotonic: () => 0,
+          wall: () => 1_000,
+          timer: () => {
+            liveTimers++
+            cancelHead?.()
+            let cancelled = false
+            return () => {
+              if (!cancelled) {
+                cancelled = true
+                liveTimers--
+                cancelCalls++
+              }
+            }
+          },
+          turn: () => {},
+        })
+
+        host.suspend()
+        cancelHead = host.clock.after(10, () => {})
+        host.resume()
+        expect(liveTimers).toBe(0)
+        expect(cancelCalls).toBe(1)
+        expect(host.waiting()).toBe(0)
+        host.close()
+      }
+
+      // 4. Arming guard remains active while reconciling cancel(): a reentrant resume() inside cancel() defers replacement until cancel() returns.
+      {
+        let mono = 0
+        let liveTimers = 0
+        let maxLiveTimers = 0
+        let nextTimerId = 0
+        const events: string[] = []
+        let armedRun: (() => void) | undefined
+        let host!: VariantClockController
+        host = createController({
+          monotonic: () => mono,
+          wall: () => 1_000,
+          timer: (_ms, run) => {
+            const id = ++nextTimerId
+            liveTimers++
+            maxLiveTimers = Math.max(maxLiveTimers, liveTimers)
+            events.push(`create:${id}`)
+            armedRun = run
+            if (id === 1) host.suspend()
+            let cancelled = false
+            return () => {
+              if (!cancelled) {
+                cancelled = true
+                liveTimers--
+                events.push(`cancel-start:${id}`)
+                if (id === 1) host.resume()
+                events.push(`cancel-end:${id}`)
+              }
+            }
+          },
+          turn: () => {},
+        })
+
+        let ran = false
+        host.clock.after(10, () => { ran = true })
+        expect(maxLiveTimers).toBe(1)
+        expect(liveTimers).toBe(1)
+        expect(events).toEqual(['create:1', 'cancel-start:1', 'cancel-end:1', 'create:2'])
+        mono = 10
+        armedRun!()
+        expect(ran).toBe(true)
+        expect(host.waiting()).toBe(0)
+        host.close()
+      }
+    })
+
+    it('enforces first-event-wins precedence for abort+close and close+abort during registration and cleans up on failed admission', async () => {
+      // 1. Abort then close during timer registration -> abort reason wins.
+      {
+        const aborter = new AbortController()
+        const reason = new Error('abort-first')
+        let liveTimers = 0
+        let host!: VariantClockController
+        host = createController({
+          monotonic: () => 0,
+          wall: () => 1_000,
+          timer: () => {
+            liveTimers++
+            aborter.abort(reason)
+            host.close()
+            let cancelled = false
+            return () => { if (!cancelled) { cancelled = true; liveTimers-- } }
+          },
+          turn: () => {},
+        })
+        let caught: unknown
+        await host.clock.sleep(1, { signal: aborter.signal }).catch((err) => { caught = err })
+        expect(caught).toBe(reason)
+        expect(liveTimers).toBe(0)
+        expect(host.waiting()).toBe(0)
+      }
+
+      // 2. Close then abort during timer registration -> ClockClosedError wins.
+      {
+        const aborter = new AbortController()
+        const reason = new Error('abort-second')
+        let liveTimers = 0
+        let host!: VariantClockController
+        host = createController({
+          monotonic: () => 0,
+          wall: () => 1_000,
+          timer: () => {
+            liveTimers++
+            host.close()
+            aborter.abort(reason)
+            let cancelled = false
+            return () => { if (!cancelled) { cancelled = true; liveTimers-- } }
+          },
+          turn: () => {},
+        })
+        let caught: unknown
+        await host.clock.sleep(1, { signal: aborter.signal }).catch((err) => { caught = err })
+        expect(isClockClosedError(caught)).toBe(true)
+        expect(liveTimers).toBe(0)
+        expect(host.waiting()).toBe(0)
+      }
+
+      // 3. Failed admission (overflowing deadline or closed clock) cleans up abort listener, preserves queued work, and ignores later abort/close.
+      {
+        const aborter = new AbortController()
+        let added = 0
+        let removed = 0
+        const origAdd = aborter.signal.addEventListener.bind(aborter.signal)
+        const origRemove = aborter.signal.removeEventListener.bind(aborter.signal)
+        aborter.signal.addEventListener = ((...args: Parameters<AbortSignal['addEventListener']>) => {
+          added++
+          return origAdd(...args)
+        }) as AbortSignal['addEventListener']
+        aborter.signal.removeEventListener = ((...args: Parameters<AbortSignal['removeEventListener']>) => {
+          removed++
+          return origRemove(...args)
+        }) as AbortSignal['removeEventListener']
+
+        const turns: Array<() => void> = []
+        const host = createController({
+          monotonic: () => Number.MAX_VALUE,
+          wall: () => 0,
+          timer: () => () => {},
+          turn: (run) => { turns.push(run) },
+        })
+        let priorRan = false
+        host.clock.after(0, () => { priorRan = true })
+        expect(host.waiting()).toBe(1)
+        await expect(host.clock.sleep(Number.MAX_VALUE, { signal: aborter.signal })).rejects.toThrow(RangeError)
+        expect(removed).toBe(added)
+        expect(host.waiting()).toBe(1)
+        // A later abort cannot disturb the previously queued wait or revive cleanup for the failed registration.
+        aborter.abort(new Error('late-abort'))
+        expect(host.waiting()).toBe(1)
+        while (turns.length > 0) turns.shift()!()
+        expect(priorRan).toBe(true)
+        expect(host.waiting()).toBe(0)
+
+        host.close()
+        const aborter2 = new AbortController()
+        let closedErr: unknown
+        await host.clock.sleep(1, { signal: aborter2.signal }).catch((err) => { closedErr = err })
+        expect(isClockClosedError(closedErr)).toBe(true)
+        aborter2.abort(new Error('post-close-abort'))
+      }
+    })
+
+    it('guards disarm() reentrancy against timer leaks, suspended calls, deep rearm chains, and throwing timer/turn sources', async () => {
+      // 1. Reentrant after() inside disarm()'s cancel() keeps maxLive === 1 and leaks no timer on close().
+      {
+        let nextId = 0
+        const live = new Set<number>()
+        let maxLive = 0
+        let armedId = 0
+        let armedRun: (() => void) | undefined
+        let mono = 0
+        let host!: VariantClockController
+        host = createController({
+          monotonic: () => mono,
+          wall: () => 1_000,
+          turn: () => {},
+          timer: (_ms, run) => {
+            const id = ++nextId
+            live.add(id)
+            maxLive = Math.max(maxLive, live.size)
+            armedId = id
+            armedRun = run
+            return () => {
+              live.delete(id)
+              if (id === 1) host.clock.after(5, () => {})
+            }
+          },
+        })
+        host.clock.after(20, () => {})
+        host.clock.after(10, () => {})
+        expect(maxLive).toBe(1)
+        expect([...live]).toEqual([2])
+        mono = 5
+        live.delete(armedId)
+        armedRun!()
+        expect(host.waiting()).toBe(2)
+        host.close()
+        expect([...live]).toEqual([])
+      }
+
+      // 1b. Reentrant suspend(); resume() inside disarm()'s cancel() keeps maxLive === 1 and loses no timer ownership on close().
+      {
+        let nextId = 0
+        const live = new Set<number>()
+        let maxLive = 0
+        let host!: VariantClockController
+        host = createController({
+          monotonic: () => 0,
+          wall: () => 1_000,
+          turn: () => {},
+          timer: () => {
+            const id = ++nextId
+            live.add(id)
+            maxLive = Math.max(maxLive, live.size)
+            let cancelled = false
+            return () => {
+              if (!cancelled) {
+                cancelled = true
+                live.delete(id)
+                if (id === 1) {
+                  host.suspend()
+                  host.resume()
+                }
+              }
+            }
+          },
+        })
+        host.clock.after(20, () => {})
+        host.clock.after(10, () => {})
+        expect(maxLive).toBe(1)
+        expect([...live]).toEqual([2])
+        host.close()
+        expect([...live]).toEqual([])
+      }
+
+      // 2. Reentrant suspend() or close() inside disarm()'s cancel() blocks subsequent turn() and timer() calls.
+      for (const action of ['suspend', 'close'] as const) {
+        for (const secondDelay of [0, 10]) {
+          let blocked = false
+          let turnsWhileBlocked = 0
+          let timersWhileBlocked = 0
+          let nextId = 0
+          let host!: VariantClockController
+          host = createController({
+            monotonic: () => 0,
+            wall: () => 1_000,
+            turn: () => { if (blocked) turnsWhileBlocked++ },
+            timer: () => {
+              const id = ++nextId
+              if (blocked) timersWhileBlocked++
+              return () => {
+                if (id === 1) {
+                  blocked = true
+                  if (action === 'suspend') host.suspend()
+                  else host.close()
+                }
+              }
+            },
+          })
+          host.clock.after(20, () => {})
+          host.clock.after(secondDelay, () => {})
+          expect(turnsWhileBlocked).toBe(0)
+          expect(timersWhileBlocked).toBe(0)
+          host.close()
+        }
+      }
+
+      // 3. Deep reentrant rearm chain runs iteratively in O(1) stack space without overflowing.
+      {
+        let depth = 0
+        const LIMIT = 5_000
+        let host!: VariantClockController
+        host = createController({
+          monotonic: () => 0,
+          wall: () => 1_000,
+          turn: () => {},
+          timer: () => {
+            if (depth++ < LIMIT) host.clock.after(LIMIT - depth + 1, () => {})
+            return () => {}
+          },
+        })
+        host.clock.after(LIMIT + 5, () => {})
+        expect(depth).toBe(LIMIT + 1)
+        host.close()
+      }
+
+      // 4. Throwing from.timer() resets poisoned rearm flag and rolls back the unadmitted wait (even if clock closed first).
+      {
+        let calls = 0
+        let cancels = 0
+        let host!: VariantClockController
+        host = createController({
+          monotonic: () => 0,
+          wall: () => 1_000,
+          turn: () => {},
+          timer: () => {
+            calls++
+            if (calls === 1) {
+              host.clock.after(5, () => {})
+              throw new Error('timer-boom')
+            }
+            return () => { cancels++ }
+          },
+        })
+        expect(() => host.clock.after(10, () => {})).toThrow('timer-boom')
+        // The nested after(5) remains queued; the throwing outer after(10) was rolled back.
+        expect(host.waiting()).toBe(1)
+        const callsBefore = calls
+        const cancelsBefore = cancels
+        host.clock.after(1, () => {})
+        expect(calls - callsBefore).toBe(1)
+        expect(cancels - cancelsBefore).toBe(0)
+        host.close()
+
+        // If from.timer() closes the clock before throwing, rollback handles empty queues cleanly.
+        let closingHost!: VariantClockController
+        closingHost = createController({
+          monotonic: () => 0,
+          wall: () => 1_000,
+          turn: () => {},
+          timer: () => {
+            closingHost.close()
+            throw new Error('close-then-throw')
+          },
+        })
+        expect(() => closingHost.clock.after(10, () => {})).toThrow('close-then-throw')
+        expect(closingHost.waiting()).toBe(0)
+      }
+
+      // 5. Throwing from.turn() resets turning flag and rolls back the unadmitted wait so future turns and timers work.
+      {
+        let failOnce = true
+        let timersAfter = 0
+        let turnsAfter = 0
+        const host = createController({
+          monotonic: () => 0,
+          wall: () => 1_000,
+          turn: () => {
+            if (failOnce) { failOnce = false; throw new Error('turn-boom') }
+            turnsAfter++
+          },
+          timer: () => { timersAfter++; return () => {} },
+        })
+        expect(() => host.clock.after(0, () => {})).toThrow('turn-boom')
+        expect(host.waiting()).toBe(0)
+        host.clock.after(10, () => {})
+        expect(timersAfter).toBe(1)
+        host.clock.after(0, () => {})
+        expect(turnsAfter).toBe(1)
+        host.close()
+      }
+
+      // 6. close() clears waiting state before disarm() and still rejects pending sleeps when disarm() throws.
+      {
+        let waitingInsideCancel = -1
+        let afterThrewInsideCancel = false
+        let host!: VariantClockController
+        host = createController({
+          monotonic: () => 0,
+          wall: () => 1_000,
+          turn: () => {},
+          timer: () => () => {
+            waitingInsideCancel = host.waiting()
+            try { host.clock.after(1, () => {}) } catch { afterThrewInsideCancel = true }
+            throw new Error('cancel-boom')
+          },
+        })
+        let sleepErr: unknown
+        const pending = host.clock.sleep(100).catch((err) => { sleepErr = err })
+        expect(() => host.close()).toThrow('cancel-boom')
+        await pending
+        expect(waitingInsideCancel).toBe(0)
+        expect(afterThrewInsideCancel).toBe(true)
+        expect(host.waiting()).toBe(0)
+        expect(isClockClosedError(sleepErr)).toBe(true)
+      }
+
+      // 7. sleep() rejects immediately and cleans up when an earlier abort listener calls stopImmediatePropagation() during timer registration.
+      {
+        const aborter = new AbortController()
+        const reason = new Error('stopped-abort')
+        let added = 0
+        let removed = 0
+        const origAdd = aborter.signal.addEventListener.bind(aborter.signal)
+        const origRemove = aborter.signal.removeEventListener.bind(aborter.signal)
+        aborter.signal.addEventListener = ((...args: Parameters<AbortSignal['addEventListener']>) => {
+          added++
+          return origAdd(...args)
+        }) as AbortSignal['addEventListener']
+        aborter.signal.removeEventListener = ((...args: Parameters<AbortSignal['removeEventListener']>) => {
+          removed++
+          return origRemove(...args)
+        }) as AbortSignal['removeEventListener']
+
+        aborter.signal.addEventListener('abort', (event) => { event.stopImmediatePropagation() })
+        let liveTimers = 0
+        const host = createController({
+          monotonic: () => 0,
+          wall: () => 1_000,
+          turn: () => {},
+          timer: () => {
+            liveTimers++
+            aborter.abort(reason)
+            let cancelled = false
+            return () => { if (!cancelled) { cancelled = true; liveTimers-- } }
+          },
+        })
+        let caught: unknown
+        await host.clock.sleep(100, { signal: aborter.signal }).catch((err) => { caught = err })
+        expect(caught).toBe(reason)
+        expect(host.waiting()).toBe(0)
+        expect(liveTimers).toBe(0)
+        // Sleep's own listener was removed (only the test's stopImmediatePropagation listener remains).
+        expect(removed).toBe(added - 1)
+        host.close()
+
+        // If close() happened before a suppressed abort during registration, ClockClosedError still wins (`if (settled)` precedes `signal?.aborted`).
+        const aborter2 = new AbortController()
+        aborter2.signal.addEventListener('abort', (event) => { event.stopImmediatePropagation() })
+        let closingHost!: VariantClockController
+        closingHost = createController({
+          monotonic: () => 0,
+          wall: () => 1_000,
+          turn: () => {},
+          timer: () => {
+            closingHost.close()
+            aborter2.abort(new Error('suppressed-after-close'))
+            return () => {}
+          },
+        })
+        let closedErr: unknown
+        await closingHost.clock.sleep(100, { signal: aborter2.signal }).catch((err) => { closedErr = err })
+        expect(isClockClosedError(closedErr)).toBe(true)
+      }
+    })
+  })
+}
+
+export interface DeadlineVariantClockController extends VariantClockController {
+  readonly clock: VariantClockController['clock'] & {
+    until(time: number, run: () => void): () => void
+  }
+}
+
+export const defineDeadlineRegistrationLifecycleTests = (
+  name: string,
+  createController: (sources?: Partial<ClockSources>) => DeadlineVariantClockController,
+): void => {
+  describe(`${name} — deadline registration & teardown hardening`, () => {
+    it('invalidates cached monotonic and wall snapshots whenever disarm() or a retry runs, without extra reads when no timer was armed', () => {
+      // 1. With no prior armed timer, after(), until(), and resume() read each source once (no redundant re-reads).
+      {
+        let monoReads = 0
+        let wallReads = 0
+        const host = createController({
+          monotonic: () => { monoReads++; return 0 },
+          wall: () => { wallReads++; return 1_000 },
+          turn: () => {},
+          timer: () => () => {},
+        })
+        host.clock.after(20, () => {})
+        expect(monoReads).toBe(1)
+        host.close()
+
+        monoReads = 0
+        wallReads = 0
+        const host2 = createController({
+          monotonic: () => { monoReads++; return 0 },
+          wall: () => { wallReads++; return 1_000 },
+          turn: () => {},
+          timer: () => () => {},
+        })
+        host2.clock.until(1_050, () => {})
+        expect(monoReads).toBe(1)
+        expect(wallReads).toBe(1)
+        host2.close()
+      }
+
+      // 2. External disarm() advancing monotonic or wall WITHOUT calling any controller method (`rearm === false`) still invalidates snapshots.
+      {
+        let mono = 0
+        let wall = 1_000
+        let nextId = 0
+        let turns = 0
+        const delays: number[] = []
+        const host = createController({
+          monotonic: () => mono,
+          wall: () => wall,
+          turn: () => { turns++ },
+          timer: (ms) => {
+            const id = ++nextId
+            delays.push(ms)
+            return () => {
+              if (id === 1) mono = 100
+            }
+          },
+        })
+        host.clock.after(20, () => {})
+        host.clock.after(10, () => {})
+        // Cancellation advanced mono to 100 without touching the controller; due=10 is now due immediately on a turn, not another 10ms timer.
+        expect(delays).toEqual([20])
+        expect(turns).toBe(1)
+        host.close()
+
+        mono = 0
+        wall = 1_000
+        nextId = 0
+        delays.length = 0
+        const wallHost = createController({
+          monotonic: () => mono,
+          wall: () => wall,
+          turn: () => {},
+          timer: (ms) => {
+            const id = ++nextId
+            delays.push(ms)
+            return () => {
+              if (id === 1) wall = 1_007
+            }
+          },
+        })
+        wallHost.clock.until(1_020, () => {})
+        wallHost.clock.until(1_010, () => {})
+        expect(delays).toEqual([20, 3])
+        wallHost.close()
+      }
+
+      // 3. Retry after from.timer() triggers rearm (where disarm() returns false on the retry) still invalidates snapshots.
+      {
+        let mono = 0
+        let wall = 1_000
+        let nextId = 0
+        const delays: number[] = []
+        let host!: DeadlineVariantClockController
+        host = createController({
+          monotonic: () => mono,
+          wall: () => wall,
+          turn: () => {},
+          timer: (ms) => {
+            const id = ++nextId
+            delays.push(ms)
+            if (id === 1) {
+              mono = 4
+              host.clock.after(5, () => {})
+            }
+            return () => {}
+          },
+        })
+        host.clock.after(20, () => {})
+        // First arm saw due=20 (delay 20); inside timer(), mono moved to 4 and after(5) (due=9) set rearm=true.
+        // Retry must use fresh mono=4 (delay 5), not stale rawMono=0 (delay 9).
+        expect(delays).toEqual([20, 5])
+        host.close()
+
+        mono = 0
+        wall = 1_000
+        nextId = 0
+        delays.length = 0
+        let wallHost!: DeadlineVariantClockController
+        wallHost = createController({
+          monotonic: () => mono,
+          wall: () => wall,
+          turn: () => {},
+          timer: (ms) => {
+            const id = ++nextId
+            delays.push(ms)
+            if (id === 1) {
+              wall = 1_007
+              wallHost.clock.until(1_009, () => {})
+            }
+            return () => {}
+          },
+        })
+        wallHost.clock.until(1_020, () => {})
+        // Retry must use fresh wall=1007 (delay 2), not stale rawWall=1000 (delay 9).
+        expect(delays).toEqual([20, 2])
+        wallHost.close()
+      }
+    })
+
+    it('rolls back unadmitted until() entries on timer/turn throw and always disarms timers when suspend() fails in look()', () => {
+      // 1. Future until() whose timer() throws rolls back cleanly.
+      {
+        let failOnce = true
+        const host = createController({
+          monotonic: () => 0,
+          wall: () => 1_000,
+          turn: () => {},
+          timer: () => {
+            if (failOnce) { failOnce = false; throw new Error('until-timer-boom') }
+            return () => {}
+          },
+        })
+        expect(() => host.clock.until(1_010, () => {})).toThrow('until-timer-boom')
+        expect(host.waiting()).toBe(0)
+        host.clock.until(1_010, () => {})
+        expect(host.waiting()).toBe(1)
+        host.close()
+      }
+
+      // 2. Already-due until() whose turn() throws rolls back cleanly and resets turning.
+      {
+        let failOnce = true
+        let turns = 0
+        const host = createController({
+          monotonic: () => 0,
+          wall: () => 1_000,
+          turn: () => {
+            if (failOnce) { failOnce = false; throw new Error('until-turn-boom') }
+            turns++
+          },
+          timer: () => () => {},
+        })
+        expect(() => host.clock.until(500, () => {})).toThrow('until-turn-boom')
+        expect(host.waiting()).toBe(0)
+        host.clock.until(500, () => {})
+        expect(turns).toBe(1)
+        host.close()
+      }
+
+      // 3. suspend() still disarms any live timer even if wall() throws during look().
+      {
+        let failWall = false
+        let liveTimers = 0
+        const host = createController({
+          monotonic: () => 0,
+          wall: () => {
+            if (failWall) throw new Error('wall-boom')
+            return 1_000
+          },
+          turn: () => {},
+          timer: () => {
+            liveTimers++
+            let cancelled = false
+            return () => { if (!cancelled) { cancelled = true; liveTimers-- } }
+          },
+        })
+        host.clock.until(1_050, () => {})
+        expect(liveTimers).toBe(1)
+        failWall = true
+        expect(() => host.suspend()).toThrow('wall-boom')
+        expect(liveTimers).toBe(0)
+        failWall = false
+        host.close()
+      }
+    })
+  })
+}
+
+const isNodeRuntime = typeof process !== 'undefined' && typeof process.versions?.node === 'string'
+
+export const defineMessageChannelSubprocessTests = (name: string, relativeEntry: string): void => {
+  describe(`${name} — Node MessageChannel fallback liveness`, () => {
+    it.skipIf(!isNodeRuntime)(
+      'keeps Node alive for pending after(0) and timer-to-turn handoffs when setImmediate is absent, then exits cleanly when idle',
+      async () => {
+        const cpSpecifier = ['node', 'child_process'].join(':')
+        const { execFileSync } = await import(/* @vite-ignore */ cpSpecifier) as {
+          execFileSync: (file: string, args: readonly string[], options: { encoding: 'utf8'; timeout: number }) => string
+        }
+        const entryUrl = new URL(relativeEntry, import.meta.url).href
+
+        // 1. Immediate after(0) runs on MessageChannel fallback and process exits cleanly without close().
+        const immediateOut = execFileSync(
+          process.execPath,
+          [
+            '--input-type=module',
+            '-e',
+            [
+              'delete globalThis.setImmediate;',
+              `const { ClockController } = await import(${JSON.stringify(entryUrl)});`,
+              'const host = new ClockController();',
+              'let ran = false;',
+              'host.clock.after(0, () => { ran = true; });',
+              'process.on("beforeExit", () => console.log("IMMEDIATE:" + String(ran)));',
+            ].join('\n'),
+          ],
+          { encoding: 'utf8', timeout: 5_000 },
+        )
+        expect(immediateOut.trim()).toBe('IMMEDIATE:true')
+
+        // 2. Real setTimeout -> MessageChannel turn handoff for two due waits both run, then process exits cleanly without close().
+        const handoffOut = execFileSync(
+          process.execPath,
+          [
+            '--input-type=module',
+            '-e',
+            [
+              'delete globalThis.setImmediate;',
+              `const { ClockController } = await import(${JSON.stringify(entryUrl)});`,
+              'const host = new ClockController();',
+              'const ran = [];',
+              'host.clock.after(5, () => { ran.push("A"); });',
+              'host.clock.after(5, () => { ran.push("B"); });',
+              'process.on("beforeExit", () => console.log("HANDOFF:" + ran.join(",")));',
+            ].join('\n'),
+          ],
+          { encoding: 'utf8', timeout: 5_000 },
+        )
+        expect(handoffOut.trim()).toBe('HANDOFF:A,B')
+      },
+    )
+  })
+}

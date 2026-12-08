@@ -140,7 +140,7 @@ wall-clock deadlines (`clock.until(time, run)`):
 | `clock.until(time, run)` | Runs `run` once when `now()` reaches `time` (milliseconds since 1970), unless what it returns is called first. Held to wall time: moves when wall time jumps and is not held back by suspended spans |
 
 Deadline-clock contract summary (see [docs/temporal-contract.md](docs/temporal-contract.md) for the complete spec):
-- **Conservative extension:** On code using only `now`, `monotonic`, `after`, and `sleep`, `@apackdev/clock/deadline-clock` behaves identically to `@apackdev/clock`.
+- **Shared duration laws & ideal-driver parity:** On code using only `now`, `monotonic`, `after`, and `sleep`, `@apackdev/clock/deadline-clock` satisfies the same abstract duration eligibility, ordering, suspension, and lifecycle laws as `@apackdev/clock`, and matches it identically under ideal virtual driving (`TestClock`) and controlled-turn execution. Under arbitrary injected host timer deliveries, concrete timer plans may legitimately differ because `deadline-clock` retains an already-covering timer (`covered()`) whereas `@apackdev/clock` re-arms on a new heap head.
 - **Eligibility vs. arbitration:** Duration waits (`after` / `sleep`) become eligible on active `monotonic()` (`monotonic() >= due`); wall deadlines (`until`) become eligible on clamped wall time (`now() >= time`). All eligible entries are arbitrated in one strict total `(due, order)` priority queue (`heap`), while unreached wall deadlines wait in a second indexed min-heap (`deadlines`) ordered by `(wallTarget, order)`.
 - **Promotion & scheduling ticket (`order`) reassignment:** A deadline already reached at registration (`time <= said`) enters `heap` immediately with the same placement as `after(0)` (and observes `wall`). A future deadline promoted at an observation `(raw, said)` receives a fixed active-time projection `projected = at - (said - time)` clamped below by the previous observation boundary `clear`:
   - If `projected > clear`, it keeps its registration ticket `order` (preserving ask-time tie-breaking with waits due at the same active moment).
@@ -158,9 +158,11 @@ progression, rounding only at observation (`monotonic()` nearest-even, `now()` d
 boundaries.
 
 - **Exact duration construction & sub-ULP preservation:** `after(ms, run)` stores `at + floatToExact(Math.max(0, ms))`
-  without binary64 rounding, so positive sub-ULP waits never collapse to `0` and `advance(ms)` adds exact
-  `floatToExact(ms)` without endpoint extension (preserving partition independence across `advance(a); advance(b)` vs.
-  `advance(a + b)`).
+  without binary64 rounding, so positive sub-ULP waits never collapse to `0` and `advance(ms)` adds the exact dyadic
+  value $E(\text{ms})$ without endpoint extension. Repartitioning `advance()` calls preserves the exact endpoint
+  whenever the sums of the embedded binary64 inputs agree ($E(a) + E(b) = E(c)$); it does not promise equality across
+  pre-rounded JavaScript additions such as `0.1 + 0.2` where $E(0.1) + E(0.2) \ne E(0.1 + 0.2)$. Whole-program trace
+  equivalence additionally requires compatible observations, callback effects, and lifecycle operations.
 - **Exact suspension accounting:** `activeBase` and `resumeAnchor` are exact `BigInt` coordinates, eliminating
   intermediate float rounding and suspension-boundary overflow.
 - **Observation vs. eligibility:** `clock.monotonic()` returns a nearest-even `Number` projection for observation;
@@ -192,11 +194,12 @@ relies on these four contracts:
 - **`wall()`** returns milliseconds since 1970; it may jump, go back, or read non-finite (`now()` throws `RangeError` until a finite reading has been seen, and never follows it back after; default: `Date.now()`).
 - **`timer(ms, run)`** never invokes `run` inline and returns a cancel function; it may wake early, late, or stale. In return, the clock only passes finite `ms` in `(0, MAX_TIMER_MS]` (`0x7fffffff`) and keeps at most one timer set (default: `setTimeout` / `clearTimeout`).
 - **`turn(run)`** never invokes `run` inline and runs callbacks in the order asked (default: `setImmediate`, or a reused `MessageChannel` in browsers and Web Workers).
+- **Reentrancy boundary:** Controllers safely handle synchronous `abort`, `close()`, `suspend()`, `resume()`, and head cancellation triggered during `timer()` or `turn()` registration; arbitrary controller mutations inside `monotonic()` or `wall()` readers are outside the supported contract.
 
 ## What holds
 
 - **Nothing runs early (to IEEE-754 double precision).** Duration is measured on `monotonic`, and what is due is checked again on every wake; an early timer runs nothing, and sub-millisecond remainders round up so OS jitter never spins at `0 ms`. (Standard float64 addition `monotonic() + ms` applies; positive delays smaller than half a ULP at the current monotonic timestamp round to `0`.)
-- **Setting the time of day moves nothing `after` waits for.** `after` and `monotonic()` never read `wall`.
+- **Setting the time of day moves nothing `after` waits for.** Wall readings never construct or move stored duration deadlines (even when timer reconciliation in `deadline-clock` or `exact-clock` observes pending wall deadlines).
 - **`monotonic()` stays finite, never goes back, never exceeds raw `monotonic()`, and excludes suspended spans.** Measuring `clock.monotonic() - start` uses the same active-time expression as `after()` and `sleep()` across `suspend()`/`resume()` and `close()`.
 - **What `now()` says never goes back.** If `wall` moves backward or reads non-finite, `now()` keeps its last reading until `wall` passes it.
 - **At most one underlying timer**, for what is due first, and none once nothing waits, while suspended, or once closed.

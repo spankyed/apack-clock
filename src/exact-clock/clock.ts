@@ -220,17 +220,20 @@ const makeTurns = (): { readonly turn: ClockSources['turn']; close(): void } => 
   }
   const asked: Array<() => void> = []
   let channel: InstanceType<typeof MessageChannel> | undefined
-  let port1: { onmessage: (() => void) | null; unref?: () => void } | undefined
+  let port1: { onmessage: (() => void) | null; ref?: () => void; unref?: () => void } | undefined
   return {
     turn: (run) => {
       if (!channel) {
         channel = new MessageChannel()
         // Node's types omit `onmessage` on MessagePort, and both Node and browsers provide it.
-        port1 = channel.port1 as unknown as { onmessage: (() => void) | null; unref?: () => void }
-        port1.onmessage = () => { asked.shift()!() }
-        port1.unref?.()
+        port1 = channel.port1 as unknown as { onmessage: (() => void) | null; ref?: () => void; unref?: () => void }
+        port1.onmessage = () => {
+          port1!.unref?.()
+          asked.shift()!()
+        }
       }
       asked.push(run)
+      port1!.ref?.()
       channel.port2.postMessage(0)
     },
     close: () => {
@@ -332,6 +335,10 @@ export class ClockController {
     let turning = false
     /** Whether a due callback is running now: delays re-arming until `finally` so edits inside it arm once. */
     let running = false
+    /** Whether `from.timer()` is currently executing: defers nested `arm()` calls so at most one timer is ever live. */
+    let arming = false
+    /** Whether a nested `arm()` requested reconciliation while `from.timer()` was executing. */
+    let rearm = false
     /** Reading of `monotonic` when counting suspended, while suspended. */
     let suspended: bigint | undefined
     // Exact anchors preserve active time through arbitrary legal suspension partitions without accumulated rounding.
@@ -349,11 +356,12 @@ export class ClockController {
 
     const waiting = (): number => heap.length + deadlines.length
 
-    const disarm = (): void => {
-      if (!armed) return
+    const disarm = (): boolean => {
+      if (!armed) return false
       const { cancel } = armed
       armed = undefined
       cancel()
+      return true
     }
 
     /** The reading of `from.monotonic()` the count stands at: where it stopped, while suspended. */
@@ -375,7 +383,10 @@ export class ClockController {
       const wall = from.wall()
       if (Number.isFinite(wall)) {
         const latest = said === undefined ? wall : Math.max(said, wall)
-        if (latest !== said) saidExact = floatToExact(latest)
+        // Stryker disable next-line ConditionalExpression: if (true) is an equivalent cache bypass; if (false) is independently verified by the unsuppressed BlockStatement mutant below.
+        if (latest !== said) {
+          saidExact = floatToExact(latest)
+        }
         said = latest
       }
       if (said === undefined) throw new RangeError(`A clock expects a finite wall time, and was given ${String(wall)}`)
@@ -432,35 +443,59 @@ export class ClockController {
     const armedLeft = (raw: bigint): bigint => armed!.ms - (raw - armed!.armedAt)
 
     /**
-     * Sees to what is due first: asks for a turn if it is due now, or arms one hop if it is not. Reads each source
-     * once at most, and not at all what it is handed: `monotonic` as `rawMono`, and `wall` as `rawWall` where the
-     * clock has looked already.
+     * Sees to what is due first: asks for a turn if it is due now, or arms one hop if it is not. Reuses handed
+     * `rawMono` / `rawWall` when no external `disarm()` cancellation or retry ran, and re-reads fresh sources after
+     * any cancellation or retry.
      */
     const arm = (rawMono?: bigint, rawWall?: number): void => {
+      if (arming) { rearm = true; return }
       if (running || closed || turning || suspended !== undefined) return
-      disarm()
-      if (waiting() === 0) return
-      const raw = rawMono ?? readMono()
-      // The deadlines first: looking at the time of day may promote one into `heap`, where it is due at once.
-      const deadline = deadlineLeft(rawWall ?? (deadlines.length > 0 ? look(raw) : Number.NaN))
-      const wait = waitLeft(raw)
-      const waitsFirst = wait !== undefined && (deadline === undefined || wait <= deadline)
-      const left = (waitsFirst ? wait : deadline)!
-      if (left <= 0n) {
-        turning = true
-        from.turn(() => { turning = false; next() })
-        return
+      arming = true
+      try {
+        while (true) {
+          if (disarm() || rearm) {
+            rawMono = undefined
+            rawWall = undefined
+            rearm = false
+          }
+          if (closed || suspended !== undefined) break
+          if (waiting() === 0) break
+          const raw = rawMono ?? readMono()
+          // The deadlines first: looking at the time of day may promote one into `heap`, where it is due at once.
+          const deadline = deadlineLeft(rawWall ?? (deadlines.length > 0 ? look(raw) : Number.NaN))
+          const wait = waitLeft(raw)
+          const waitsFirst = wait !== undefined && (deadline === undefined || wait <= deadline)
+          const left = (waitsFirst ? wait : deadline)!
+          if (left <= 0n) {
+            turning = true
+            try {
+              from.turn(() => { turning = false; next() })
+            } catch (error) {
+              turning = false
+              throw error
+            }
+            break
+          }
+          const token = {}
+          // Stryker disable next-line EqualityOperator: at left === MAX_TIMER_EXACT, ceilMilliseconds(left) equals MAX_TIMER_MS.
+          const ms = left > MAX_TIMER_EXACT ? MAX_TIMER_MS : Number(ceilMilliseconds(left))
+          const cancel = from.timer(ms, () => {
+            if (armed?.token !== token) return
+            armed = undefined
+            next()
+          })
+          if (closed || suspended !== undefined || rearm) {
+            cancel()
+            continue
+          }
+          // Equal delays retain the wait's ownership. Exact delays distinguish a distant deadline from an empty heap.
+          armed = { token, cancel, ms: BigInt(ms) * MS_UNIT, left, armedAt: raw, queue: waitsFirst ? heap : deadlines }
+          break
+        }
+      } finally {
+        rearm = false
+        arming = false
       }
-      const token = {}
-      // Stryker disable next-line EqualityOperator: at left === MAX_TIMER_EXACT, ceilMilliseconds(left) equals MAX_TIMER_MS.
-      const ms = left > MAX_TIMER_EXACT ? MAX_TIMER_MS : Number(ceilMilliseconds(left))
-      const cancel = from.timer(ms, () => {
-        if (armed?.token !== token) return
-        armed = undefined
-        next()
-      })
-      // Equal delays retain the wait's ownership. Exact delays distinguish a distant deadline from an empty heap.
-      armed = { token, cancel, ms: BigInt(ms) * MS_UNIT, left, armedAt: raw, queue: waitsFirst ? heap : deadlines }
     }
 
     /** Runs the first due entry under the single `(due, order)` total order on `heap`, one entry per turn. */
@@ -512,19 +547,27 @@ export class ClockController {
       return said!
     }
 
-    /** Puts an entry in a heap, and returns what calls it off, which sets the timer again only where it was set for the first of that heap. */
-    const enqueue = (queue: Entry[], due: bigint, run: () => void): (() => void) => {
+    const drop = (entry: Entry): void => {
+      entry.run = undefined
+      removeAt(entry.queue, entry.index)
+    }
+
+    /** Puts an entry in a heap, and returns it with what calls it off (re-arming only when removing the armed heap's head). */
+    const enqueue = (queue: Entry[], due: bigint, run: () => void): { readonly entry: Entry; readonly cancel: () => void } => {
       const entry: Entry = { due, order: nextSeq++, run, queue, index: queue.length }
       queue.push(entry)
       siftUp(queue, entry.index)
-      return () => {
-        // A deadline moves from `deadlines` to `heap` once its time has come.
-        const held = entry.queue
-        if (held[entry.index] !== entry) return
-        const wasHead = entry.index === 0
-        entry.run = undefined
-        removeAt(held, entry.index)
-        if (wasHead && armed?.queue === held) arm()
+      return {
+        entry,
+        cancel: () => {
+          // A deadline moves from `deadlines` to `heap` once its time has come.
+          const held = entry.queue
+          if (held[entry.index] !== entry) return
+          const wasHead = entry.index === 0
+          entry.run = undefined
+          removeAt(held, entry.index)
+          if (wasHead && (armed?.queue === held || arming)) arm()
+        },
       }
     }
 
@@ -539,8 +582,15 @@ export class ClockController {
         throw new RangeError(`A clock wait of ${String(ms)} ms overflows the monotonic deadline`)
       }
       const wasFirst = heap[0]
-      const cancel = enqueue(heap, due, run)
-      if (heap[0] !== wasFirst && !covered(due - at, raw)) arm(raw)
+      const { entry, cancel } = enqueue(heap, due, run)
+      if (heap[0] !== wasFirst && !covered(due - at, raw)) {
+        try {
+          arm(raw)
+        } catch (error) {
+          drop(entry)
+          throw error
+        }
+      }
       return cancel
     }
 
@@ -556,8 +606,13 @@ export class ClockController {
       const dueNow = time <= said! || deadlines.length < beforeCount
       const wasFirst = deadlines[0]
       // One whose time has come already joins `heap` at this look, identically to `after(0)`.
-      const cancel = time > said! ? enqueue(deadlines, floatToExact(time), run) : enqueue(heap, clear, run)
-      seeToDeadlines(raw, wall, deadlines[0] !== wasFirst, dueNow)
+      const { entry, cancel } = time > said! ? enqueue(deadlines, floatToExact(time), run) : enqueue(heap, clear, run)
+      try {
+        seeToDeadlines(raw, wall, deadlines[0] !== wasFirst, dueNow)
+      } catch (error) {
+        drop(entry)
+        throw error
+      }
       return cancel
     }
 
@@ -566,15 +621,17 @@ export class ClockController {
       const signal = options?.signal
       if (signal?.aborted) { reject(signal.reason); return }
 
-      let cancel: () => void
+      let settled = false
+      let cancel: (() => void) | undefined
       const cleanup = (): void => {
+        settled = true
         sleepers.delete(onClose)
         signal?.removeEventListener('abort', onAbort)
       }
       const onAbort = (): void => {
         if (!signal!.aborted) return
         cleanup()
-        cancel()
+        cancel?.()
         reject(signal!.reason)
       }
       const onClose = (): void => {
@@ -582,35 +639,50 @@ export class ClockController {
         reject(new ClockClosedError())
       }
 
-      cancel = after(ms, () => {
-        cleanup()
-        if (signal?.aborted) { reject(signal.reason); return }
-        resolve()
-      })
       sleepers.add(onClose)
       signal?.addEventListener('abort', onAbort)
+      try {
+        cancel = after(ms, () => {
+          cleanup()
+          if (signal?.aborted) { reject(signal.reason); return }
+          resolve()
+        })
+      } catch (error) {
+        cleanup()
+        reject(error)
+        return
+      }
+      if (settled) cancel()
+      else if (signal?.aborted) onAbort()
     })
 
     const close = (): void => {
       if (suspended !== undefined) finishSuspend(suspended, readMono())
       closed = true
-      disarm()
       for (const queue of [heap, deadlines]) {
         for (const entry of queue) entry.run = undefined
         queue.length = 0
       }
       ownedTurns?.close()
-      for (const onClose of [...sleepers]) onClose()
+      try {
+        disarm()
+      } finally {
+        for (const onClose of [...sleepers]) onClose()
+      }
     }
 
     this.clock = Object.freeze({ now, monotonic, after, until, sleep })
     this.waiting = waiting
     this.suspend = () => {
       if (closed || suspended !== undefined) return
-      suspended = readMono()
-      // A deadline whose time comes while suspended became due no earlier than this.
-      if (deadlines.length > 0) look(suspended)
-      disarm()
+      const raw = readMono()
+      suspended = raw
+      try {
+        // A deadline whose time comes while suspended became due no earlier than this.
+        if (deadlines.length > 0) look(raw)
+      } finally {
+        disarm()
+      }
     }
     this.resume = () => {
       if (suspended === undefined) return

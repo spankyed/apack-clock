@@ -101,8 +101,9 @@ Use these eight words consistently across `src/`, comments, specs, and docs:
   jitter never spins at `0 ms`.
 - **Nothing is guessed from a late timer.** It does not say whether the machine slept. Whoever is told says so through
   `suspend()` and `resume()`.
-- **How long is `monotonic()`; the time it is, `wall`.** Duration waits (`after` / `sleep`) and `monotonic()` never
-  read `wall`: wall jumps never move `monotonic()` or duration waits, and `monotonic()` excludes suspended spans.
+- **How long is `monotonic()`; the time it is, `wall`.** Wall readings never construct or move stored duration deadlines
+  (even when timer reconciliation in `deadline-clock` or `exact-clock` observes pending wall deadlines), and
+  `monotonic()` excludes suspended spans.
 - **Everything it reads or is woken by is a `ClockSources` member**, so specs choose it. Nothing in `src/` reaches for
   a timer or the time except as the default of one.
 - **No dependencies at run time.** It runs in Node, browsers, and Web Workers from one source, with

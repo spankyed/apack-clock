@@ -227,10 +227,12 @@ export const defineSharedClockConformance = (harness: ClockVariantHarness): void
       expect(c2.clock.monotonic()).toBe(Number.MAX_VALUE)
       c2.close()
 
-      // 3. Finite rounding overshoot below MAX_VALUE: zero-length suspend at 1.5 then raw = 2^53 - 1 must NOT exceed raw.
-      let raw3 = 1.5
+      // 3. Positive-suspend finite rounding overshoot below MAX_VALUE: suspend at `-2 - 2^-50`, resume at `-2 - 2^-51`,
+      // then raw = 2^53 - 1 would evaluate `activeBase + (raw - resumeAnchor)` to `2^53 > raw` without clamping.
+      let raw3 = -2 - 2 ** -50
       const c3 = harness.createController({ monotonic: () => raw3, wall: () => 0, timer: () => () => {}, turn: () => {} })
       c3.suspend()
+      raw3 = -2 - 2 ** -51
       c3.resume()
       raw3 = 2 ** 53 - 1
       expect(c3.clock.monotonic()).toBe(2 ** 53 - 1)
@@ -240,6 +242,63 @@ export const defineSharedClockConformance = (harness: ClockVariantHarness): void
       c3.resume()
       expect(c3.clock.monotonic()).toBe(2 ** 53 - 1)
       c3.close()
+
+      // 3b. Zero-length suspension preserves the exact future active-time mapping (identity law).
+      {
+        const runZeroSpan = (withPause: boolean): { active: number; fired: boolean } => {
+          let rawZ = 0
+          let wake: (() => void) | undefined
+          const c = harness.createController({
+            monotonic: () => rawZ,
+            wall: () => 0,
+            timer: (_ms, run) => { wake = run; return () => {} },
+            turn: () => {},
+          })
+          let fired = false
+          c.clock.after(0.21, () => { fired = true })
+          if (withPause) {
+            rawZ = 0.05
+            c.suspend()
+            c.resume()
+          }
+          rawZ = 0.21
+          const active = c.clock.monotonic()
+          wake?.()
+          c.close()
+          return { active, fired }
+        }
+        const baseline = runZeroSpan(false)
+        const paused = runZeroSpan(true)
+        expect(paused).toEqual(baseline)
+        expect(paused).toEqual({ active: 0.21, fired: true })
+
+        // Zero-length pause after a prior positive suspension, at negative/large origins, subnormals, and signed zero.
+        for (const [start, suspEnd, pauseAt, probe] of [
+          [0, 0.3, 0.35, 0.51],
+          [-1_000, -999.7, -999.65, -999.49],
+          [2 ** 53, 2 ** 53 + 2, 2 ** 53 + 4, 2 ** 53 + 6],
+          [0, Number.MIN_VALUE, Number.MIN_VALUE * 2, Number.MIN_VALUE * 4],
+          [-0, -0, 0, 0.21],
+        ] as const) {
+          const evalHistory = (zeroPause: boolean): number => {
+            let m: number = start
+            const c = harness.createController({ monotonic: () => m, wall: () => 0, timer: () => () => {}, turn: () => {} })
+            c.suspend()
+            m = suspEnd
+            c.resume()
+            if (zeroPause) {
+              m = pauseAt
+              c.suspend()
+              c.resume()
+            }
+            m = probe
+            const out = c.clock.monotonic()
+            c.close()
+            return out
+          }
+          expect(evalHistory(true)).toBe(evalHistory(false))
+        }
+      }
 
       // 4. Negative monotonic origin with and without suspend remains finite, non-decreasing, and <= raw.
       let rawNeg = -Number.MAX_VALUE
