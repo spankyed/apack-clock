@@ -33,8 +33,9 @@ and this file holds internal design details, vocabulary, proof-domain bounds, an
 - **Specs & verification:**
   - `tests/clock.spec.ts`, `tests/testing.spec.ts`, `tests/conformance.spec.ts`, `tests/proof.spec.ts`,
     `tests/model.spec.ts`, `tests/contracts.spec.ts`, `tests/worker.spec.ts` cover the default variant.
-  - `tests/support/conformance.ts`, `tests/support/numerical-oracle.ts`, and `tests/support/orderings-compat.ts` hold
-    shared conformance & stopping-state invariants, an independent numerical boundary oracle (without importing
+  - `tests/support/conformance.ts`, `tests/support/numerical-oracle.ts`, `tests/support/numerical-corpus.ts`, and
+    `tests/support/orderings-compat.ts` hold shared conformance & stopping-state invariants, an independent numerical
+    boundary oracle and rational-certified multi-suspend/continuation/competing-candidate corpus (without importing
     production arithmetic helpers), and a pinned `@apackdev/orderings` common-profile compatibility fixture run against
     both `Number`-based variants.
   - `tests/deadline-clock/` holds the deadline-clock variant specs plus the cross-variant differential conformance

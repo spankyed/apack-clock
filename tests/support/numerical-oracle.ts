@@ -6,21 +6,25 @@ import type { ClockVariantHarness } from './conformance.ts'
 
 const dv = new DataView(new ArrayBuffer(8))
 
-const toBits = (x: number): bigint => {
+export const oracleToBits = (x: number): bigint => {
   dv.setFloat64(0, x, false)
   return dv.getBigUint64(0, false)
 }
 
-const fromBits = (bits: bigint): number => {
+export const oracleFromBits = (bits: bigint): number => {
   dv.setBigUint64(0, bits, false)
   return dv.getFloat64(0, false)
 }
 
+/** Formats a float64 with its exact 64-bit IEEE-754 hex bit pattern for bit-exact failure diagnostics. */
+export const oracleHex = (x: number): string =>
+  `0x${oracleToBits(x).toString(16).padStart(16, '0')} (${Object.is(x, -0) ? '-0' : String(x)})`
+
 /** Independent IEEE-754 binary64 decoder into exact signed multiples of `2^-1074`. */
-const oracleExactOf = (x: number): bigint => {
+export const oracleExactOf = (x: number): bigint => {
   if (!Number.isFinite(x)) throw new Error(`Expected finite float64, got ${String(x)}`)
   if (x === 0) return 0n
-  const bits = toBits(x)
+  const bits = oracleToBits(x)
   const neg = (bits >> 63n) !== 0n
   const exp = Number((bits >> 52n) & 0x7ffn)
   const frac = bits & ((1n << 52n) - 1n)
@@ -29,41 +33,80 @@ const oracleExactOf = (x: number): bigint => {
 }
 
 /** Immediate finite IEEE-754 predecessor of positive finite `x`. */
-const oraclePrevFinite = (x: number): number => {
+export const oraclePrevFinite = (x: number): number => {
   if (!(x > 0 && Number.isFinite(x))) throw new Error(`Expected positive finite float64, got ${String(x)}`)
-  return fromBits(toBits(x) - 1n)
+  return oracleFromBits(oracleToBits(x) - 1n)
 }
 
-const MAX_EXACT = oracleExactOf(Number.MAX_VALUE)
-const TWO_POW_1024 = 1n << 2098n
+export const ORACLE_MAX_EXACT = oracleExactOf(Number.MAX_VALUE)
+export const ORACLE_TWO_POW_1024 = 1n << 2098n
+const MAX_VALUE_BITS = oracleToBits(Number.MAX_VALUE)
+const NEAREST_EVEN_OVERFLOW_THRESHOLD = ORACLE_MAX_EXACT + (1n << 2044n)
 
 /** Independent downward-rounding oracle (`floor_f64`) over the declared saturation domain. */
-const oracleFloorF64 = (n: bigint): number => {
-  if (n >= TWO_POW_1024) return Number.POSITIVE_INFINITY
-  if (n > MAX_EXACT) return Number.MAX_VALUE
-  if (n < -MAX_EXACT) return Number.NEGATIVE_INFINITY
+export const oracleFloorF64 = (n: bigint): number => {
+  if (n >= ORACLE_TWO_POW_1024) return Number.POSITIVE_INFINITY
+  if (n > ORACLE_MAX_EXACT) return Number.MAX_VALUE
+  if (n < -ORACLE_MAX_EXACT) return Number.NEGATIVE_INFINITY
   if (n === 0n) return 0
   const neg = n < 0n
   const absN = neg ? -n : n
-  // Binary search over non-negative finite IEEE-754 bit patterns `[0, toBits(MAX_VALUE)]`.
+  // Binary search over non-negative finite IEEE-754 bit patterns `[0, MAX_VALUE_BITS]`.
   let lo = 0n
-  let hi = toBits(Number.MAX_VALUE)
+  let hi = MAX_VALUE_BITS
   if (!neg) {
     // Largest finite float64 `x` with `exact(x) <= absN`.
     while (lo < hi) {
       const mid = (lo + hi + 1n) >> 1n
-      if (oracleExactOf(fromBits(mid)) <= absN) lo = mid
+      if (oracleExactOf(oracleFromBits(mid)) <= absN) lo = mid
       else hi = mid - 1n
     }
-    return fromBits(lo)
+    return oracleFromBits(lo)
   }
   // For negative `n = -absN`, floor_f64(-absN) = -ceil_f64(absN): smallest finite float64 `x` with `exact(x) >= absN`.
   while (lo < hi) {
     const mid = (lo + hi) >> 1n
-    if (oracleExactOf(fromBits(mid)) >= absN) hi = mid
+    if (oracleExactOf(oracleFromBits(mid)) >= absN) hi = mid
     else lo = mid + 1n
   }
-  return -fromBits(lo)
+  return -oracleFromBits(lo)
+}
+
+/** Independent nearest-even rounding oracle over exact `2^-1074` ms coordinates (zero bit-shift exponent logic). */
+export const oracleNearestEvenF64 = (n: bigint): number => {
+  if (n === 0n) return 0
+  const neg = n < 0n
+  const absN = neg ? -n : n
+  if (absN >= NEAREST_EVEN_OVERFLOW_THRESHOLD) return neg ? Number.NEGATIVE_INFINITY : Number.POSITIVE_INFINITY
+  let lo = 0n
+  let hi = MAX_VALUE_BITS
+  while (lo < hi) {
+    const mid = (lo + hi + 1n) >> 1n
+    if (oracleExactOf(oracleFromBits(mid)) <= absN) lo = mid
+    else hi = mid - 1n
+  }
+  if (lo === MAX_VALUE_BITS) return neg ? -Number.MAX_VALUE : Number.MAX_VALUE
+  const nextBits = lo + 1n
+  const dLo = absN - oracleExactOf(oracleFromBits(lo))
+  const dHi = oracleExactOf(oracleFromBits(nextBits)) - absN
+  const chosen = dLo < dHi ? lo : dHi < dLo ? nextBits : ((lo & 1n) === 0n ? lo : nextBits)
+  return neg ? -oracleFromBits(chosen) : oracleFromBits(chosen)
+}
+
+/** Independent monotone search over non-negative finite IEEE-754 bit patterns `[toBits(loRaw), MAX_VALUE_BITS]`. */
+export const oracleFirstRawAtOrAfter = (loRaw: number, predicate: (raw: number) => boolean): number => {
+  if (!(loRaw >= 0 && Number.isFinite(loRaw))) {
+    throw new Error(`Expected non-negative finite loRaw, got ${String(loRaw)}`)
+  }
+  if (!predicate(Number.MAX_VALUE)) return Number.POSITIVE_INFINITY
+  let lo = loRaw === 0 ? 0n : oracleToBits(loRaw)
+  let hi = MAX_VALUE_BITS
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1n
+    if (predicate(oracleFromBits(mid))) hi = mid
+    else lo = mid + 1n
+  }
+  return oracleFromBits(lo)
 }
 
 export const defineNumericalBoundaryOracle = (harness: ClockVariantHarness): void => {

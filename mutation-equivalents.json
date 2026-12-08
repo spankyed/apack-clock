@@ -127,6 +127,17 @@
     {
       "file": "src/exact-clock/clock.ts",
       "location": {
+        "start": { "line": 462, "column": 30 },
+        "end": { "line": 462, "column": 48 }
+      },
+      "mutatorName": "ConditionalExpression",
+      "original": "wait !== undefined",
+      "replacement": "true",
+      "reason": "When wait === undefined and deadline is a bigint (guaranteed by waiting() > 0), ECMAScript relational comparison evaluates `undefined <= deadline` to false (via NaN), so `true && (deadline === undefined || wait <= deadline)` evaluates identically to false; if both were undefined, both branches select undefined and throw identically."
+    },
+    {
+      "file": "src/exact-clock/clock.ts",
+      "location": {
         "start": { "line": 475, "column": 22 },
         "end": { "line": 475, "column": 44 }
       },

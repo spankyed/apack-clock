@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { ClockController } from '../../src/exact-clock/clock.ts'
 import { exactMonotonicSources, exactToFloat, exactToFloor, floatToExact } from '../../src/exact-clock/exact.ts'
 import { TestClock, type TestClockOptions } from '../../src/exact-clock/testing.ts'
+import { defineNumericalCorpus } from '../support/numerical-corpus.ts'
+import { oracleHex } from '../support/numerical-oracle.ts'
 import { defineDeadlineRegistrationLifecycleTests, defineMessageChannelSubprocessTests, defineRegistrationLifecycleTests } from '../support/registration-lifecycle.ts'
 
 /** These cases specify observable behavior, independently of heap layout and virtual event selection. */
@@ -42,6 +44,9 @@ const controlled = (precise: boolean) => {
     setExact(value: bigint): void {
       exactSample = value
       sample = exactToFloat(value)
+    },
+    isArmed(): boolean {
+      return timer !== undefined
     },
     wake(): void {
       if (!timer) throw new Error('No timer is armed')
@@ -440,6 +445,110 @@ describe('shared exact active-time prototype contract', () => {
       expect(seenElapsed).toBe(10)
       expect(t.elapsed()).toBe(10)
     }, { wall: 1_000 })
+  })
+})
+
+defineNumericalCorpus({
+  name: '@apackdev/clock/exact-clock',
+  profile: 'exact',
+  supportsWall: true,
+  createTestClock: (options) => new TestClock(options),
+})
+
+// Secondary differential addition (Experiment A): generated equal-authority histories comparing ordinary Number
+// `ClockSources` against `exactMonotonicSources` when every sample lands on an exact binary64 coordinate.
+// Note: a same-kernel comparison is differential evidence, not an independent proof of that kernel.
+describe('@apackdev/clock/exact-clock — equal-authority differential histories (Number vs exact sources)', () => {
+  it('matches callback traces, observations, and timer plans across 16 seeded equal-authority histories', () => {
+    const nextRand = (state: { s: number }): number => {
+      state.s = (state.s + 0x6d2b79f5) >>> 0
+      let t = Math.imul(state.s ^ (state.s >>> 15), 1 | state.s)
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+    }
+
+    const originPool = [0, Number.MIN_VALUE, 2 ** -1022, 0.1, 1 - Number.EPSILON, 2 ** 53]
+    const monoStepPool = [0, Number.MIN_VALUE, Number.EPSILON, 0.1, 0.25, 0.3, 1, 2.5]
+    const delayPool = [0, Number.MIN_VALUE, 0.1, 0.25, 0.3, 1.5, 3]
+    const wallShiftPool = [-1, 0, 0.1, 0.5, 1, 3]
+
+    for (let seed = 1; seed <= 16; seed++) {
+      const rng = { s: seed * 9_973 }
+      const numSide = controlled(false)
+      const exactSide = controlled(true)
+      const numLog: string[] = []
+      const exactLog: string[] = []
+      const traceOps: string[] = []
+
+      let curMono = originPool[(seed - 1) % originPool.length]!
+      let curWall = 1_000
+      if (curMono > 0) {
+        traceOps.push(`set(mono=${oracleHex(curMono)}, wall=${oracleHex(curWall)})`)
+        numSide.set(curMono, curWall)
+        exactSide.set(curMono, curWall)
+      }
+      let id = 0
+
+      try {
+        for (let step = 0; step < 18; step++) {
+          const action = Math.floor(nextRand(rng) * 7)
+          if (action === 0) {
+            const ms = delayPool[Math.floor(nextRand(rng) * delayPool.length)]!
+            const label = `w${++id}`
+            traceOps.push(`after(${label}, ${oracleHex(ms)})`)
+            numSide.controller.clock.after(ms, () => { numLog.push(`${label}@${numSide.controller.clock.monotonic()}`) })
+            exactSide.controller.clock.after(ms, () => { exactLog.push(`${label}@${exactSide.controller.clock.monotonic()}`) })
+          } else if (action === 1) {
+            const offset = delayPool[Math.floor(nextRand(rng) * delayPool.length)]!
+            const target = curWall + offset
+            const label = `d${++id}`
+            traceOps.push(`until(${label}, ${oracleHex(target)})`)
+            numSide.controller.clock.until(target, () => { numLog.push(`${label}@${numSide.controller.clock.now()}`) })
+            exactSide.controller.clock.until(target, () => { exactLog.push(`${label}@${exactSide.controller.clock.now()}`) })
+          } else if (action === 2) {
+            const delta = monoStepPool[Math.floor(nextRand(rng) * monoStepPool.length)]!
+            const wallShift = wallShiftPool[Math.floor(nextRand(rng) * wallShiftPool.length)]!
+            curMono = curMono + delta
+            curWall = curWall + delta + wallShift
+            traceOps.push(`set(mono=${oracleHex(curMono)}, wall=${oracleHex(curWall)})`)
+            numSide.set(curMono, curWall)
+            exactSide.set(curMono, curWall)
+          } else if (action === 3) {
+            traceOps.push('suspend()')
+            numSide.controller.suspend()
+            exactSide.controller.suspend()
+          } else if (action === 4) {
+            traceOps.push('resume()')
+            numSide.controller.resume()
+            exactSide.controller.resume()
+          } else if (action === 5) {
+            traceOps.push('settle()')
+            numSide.settle()
+            exactSide.settle()
+          } else {
+            traceOps.push('wake()+settle()')
+            expect(numSide.isArmed(), `armed parity before wake at seed=${seed} step=${step}`).toBe(exactSide.isArmed())
+            if (numSide.isArmed()) {
+              numSide.wake()
+              exactSide.wake()
+            }
+            numSide.settle()
+            exactSide.settle()
+          }
+
+          const ctx = `equal-authority seed=${seed} step=${step}\n${traceOps.join('\n')}`
+          expect(numSide.isArmed(), ctx).toBe(exactSide.isArmed())
+          expect(numSide.controller.clock.monotonic(), ctx).toBe(exactSide.controller.clock.monotonic())
+          expect(numSide.controller.clock.now(), ctx).toBe(exactSide.controller.clock.now())
+          expect(numSide.controller.waiting(), ctx).toBe(exactSide.controller.waiting())
+          expect(numSide.arms, ctx).toEqual(exactSide.arms)
+          expect(numLog, ctx).toEqual(exactLog)
+        }
+      } finally {
+        numSide.controller.close()
+        exactSide.controller.close()
+      }
+    }
   })
 })
 

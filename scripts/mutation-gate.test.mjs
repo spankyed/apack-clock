@@ -360,6 +360,6 @@ describe('scripts/mutation-gate.mjs', () => {
     assert.equal(checked.directiveViolations.length, 0)
     assert.equal(checked.fingerprintMismatches.length, 0)
     assert.equal(checked.scopeViolations.length, 0)
-    assert.equal(checked.scopedLedgerEntries.length, 12)
+    assert.equal(checked.scopedLedgerEntries.length, 13)
   })
 })
