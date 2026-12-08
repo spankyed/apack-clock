@@ -1,0 +1,183 @@
+{
+  "schemaVersion": 1,
+  "description": "Source-bound ledger of semantically equivalent mutations under docs/temporal-contract.md. Checked by scripts/mutation-gate.mjs against the raw Stryker JSON report without suppressing mutator families or altering raw scores.",
+  "files": {
+    "src/clock.ts": {
+      "sha256": "5024b78497e714dbd59c5c7befe74e2be39b40aa029de6a0d8b3376356d63486"
+    },
+    "src/testing.ts": {
+      "sha256": "03a32762b29dc487f421bbd246942bdb629e6958ea75dd0209d8613e23c723ae"
+    },
+    "src/deadline-clock/clock.ts": {
+      "sha256": "40ccafb0954f7a79de7daaace8be05abb2a36b0b01594516a677db2efa96c7b7"
+    },
+    "src/deadline-clock/testing.ts": {
+      "sha256": "62f1da4f316506901232eb2937481964f6dc8e2f9ce215dd245d590da57f5b95"
+    },
+    "src/exact-clock/exact.ts": {
+      "sha256": "3c3453636f9994dddacc7799bbdda3dc077a0cb41a6e0fa0a00c499128d3a6b8"
+    },
+    "src/exact-clock/clock.ts": {
+      "sha256": "c98a8a8a8d86410e21dff986bb813b9b80ddfda87bb9dfca56f05ce2b6ec218d"
+    },
+    "src/exact-clock/testing.ts": {
+      "sha256": "96f37bef8b7a9dde42ec9785b4b23f0d93a698ae0fb8b0bd33950e25a2ba7bac"
+    }
+  },
+  "equivalents": [
+    {
+      "file": "src/clock.ts",
+      "location": {
+        "start": { "line": 90, "column": 40 },
+        "end": { "line": 90, "column": 53 }
+      },
+      "mutatorName": "EqualityOperator",
+      "original": "a.seq < b.seq",
+      "replacement": "a.seq <= b.seq",
+      "reason": "Every admitted entry receives a unique strictly increasing seq ticket (within the < 2^53 - 1 proof-domain bound), so a.seq === b.seq is unreachable for distinct heap entries and < is equivalent to <=."
+    },
+    {
+      "file": "src/clock.ts",
+      "location": {
+        "start": { "line": 250, "column": 17 },
+        "end": { "line": 250, "column": 22 }
+      },
+      "mutatorName": "BooleanLiteral",
+      "original": "false",
+      "replacement": "true",
+      "reason": "Initial value of rearm is never read before being overwritten: every outer arm() entry assigns rearm = false before checking it after from.timer(), and nested arm() assigns rearm = true."
+    },
+    {
+      "file": "src/testing.ts",
+      "location": {
+        "start": { "line": 28, "column": 49 },
+        "end": { "line": 28, "column": 54 }
+      },
+      "mutatorName": "EqualityOperator",
+      "original": "a > b",
+      "replacement": "a >= b",
+      "reason": "In maxT(a, b) = a > b ? a : b, equal bigint arguments return the identical bigint value on both branches."
+    },
+    {
+      "file": "src/deadline-clock/clock.ts",
+      "location": {
+        "start": { "line": 133, "column": 40 },
+        "end": { "line": 133, "column": 57 }
+      },
+      "mutatorName": "EqualityOperator",
+      "original": "a.order < b.order",
+      "replacement": "a.order <= b.order",
+      "reason": "Every admitted entry receives a unique strictly increasing order ticket (within the < 2^53 - 1 proof-domain bound), so a.order === b.order is unreachable for distinct heap entries and < is equivalent to <=."
+    },
+    {
+      "file": "src/deadline-clock/clock.ts",
+      "location": {
+        "start": { "line": 424, "column": 43 },
+        "end": { "line": 424, "column": 66 }
+      },
+      "mutatorName": "ConditionalExpression",
+      "original": "suspended !== undefined",
+      "replacement": "false",
+      "reason": "Outer arm() suspension fast-path is equivalent to the inner loop guard: while suspended, suspend() has already disarmed any timer (armed === undefined), rearm is false, and the inner `if (closed || suspended !== undefined) break` exits before any source read or timer call."
+    },
+    {
+      "file": "src/deadline-clock/testing.ts",
+      "location": {
+        "start": { "line": 30, "column": 49 },
+        "end": { "line": 30, "column": 54 }
+      },
+      "mutatorName": "EqualityOperator",
+      "original": "a > b",
+      "replacement": "a >= b",
+      "reason": "In maxT(a, b) = a > b ? a : b, equal bigint arguments return the identical bigint value on both branches."
+    },
+    {
+      "file": "src/deadline-clock/testing.ts",
+      "location": {
+        "start": { "line": 32, "column": 49 },
+        "end": { "line": 32, "column": 59 }
+      },
+      "mutatorName": "EqualityOperator",
+      "original": "a - b < 0n",
+      "replacement": "a - b <= 0n",
+      "reason": "In minT(a, b) = a - b < 0n ? a : b, equal bigint arguments return the identical bigint value on both branches."
+    },
+    {
+      "file": "src/exact-clock/exact.ts",
+      "location": {
+        "start": { "line": 53, "column": 7 },
+        "end": { "line": 53, "column": 25 }
+      },
+      "mutatorName": "EqualityOperator",
+      "original": "magnitude < HIDDEN",
+      "replacement": "magnitude <= HIDDEN",
+      "reason": "At magnitude === HIDDEN (2^52), the subnormal branch encodes bits = 2^52 (exp = 1, frac = 0), which is bit-identical to the normal branch (shift = 0, significand = 2^52, exp = 1, frac = 0)."
+    },
+    {
+      "file": "src/exact-clock/clock.ts",
+      "location": {
+        "start": { "line": 145, "column": 40 },
+        "end": { "line": 145, "column": 57 }
+      },
+      "mutatorName": "EqualityOperator",
+      "original": "a.order < b.order",
+      "replacement": "a.order <= b.order",
+      "reason": "Every admitted entry receives a unique strictly increasing order ticket (within the < 2^53 - 1 proof-domain bound), so a.order === b.order is unreachable for distinct heap entries and < is equivalent to <=."
+    },
+    {
+      "file": "src/exact-clock/clock.ts",
+      "location": {
+        "start": { "line": 382, "column": 13 },
+        "end": { "line": 382, "column": 28 }
+      },
+      "mutatorName": "ConditionalExpression",
+      "original": "latest !== said",
+      "replacement": "true",
+      "reason": "When latest === said, floatToExact(latest) recomputes the identical exact bigint already cached in saidExact; replacing the cache-skip guard with true is semantically equivalent (while false is killed by the unsuppressed branch and BlockStatement mutants)."
+    },
+    {
+      "file": "src/exact-clock/clock.ts",
+      "location": {
+        "start": { "line": 447, "column": 43 },
+        "end": { "line": 447, "column": 66 }
+      },
+      "mutatorName": "ConditionalExpression",
+      "original": "suspended !== undefined",
+      "replacement": "false",
+      "reason": "Outer arm() suspension fast-path is equivalent to the inner loop guard: while suspended, suspend() has already disarmed any timer (armed === undefined), rearm is false, and the inner `if (closed || suspended !== undefined) break` exits before any source read or timer call."
+    },
+    {
+      "file": "src/exact-clock/clock.ts",
+      "location": {
+        "start": { "line": 475, "column": 22 },
+        "end": { "line": 475, "column": 44 }
+      },
+      "mutatorName": "EqualityOperator",
+      "original": "left > MAX_TIMER_EXACT",
+      "replacement": "left >= MAX_TIMER_EXACT",
+      "reason": "At left === MAX_TIMER_EXACT (MAX_TIMER_MS * MS_UNIT), Number(ceilMilliseconds(left)) equals MAX_TIMER_MS, so both ternary branches yield the identical millisecond value."
+    },
+    {
+      "file": "src/exact-clock/testing.ts",
+      "location": {
+        "start": { "line": 23, "column": 49 },
+        "end": { "line": 23, "column": 54 }
+      },
+      "mutatorName": "EqualityOperator",
+      "original": "a > b",
+      "replacement": "a >= b",
+      "reason": "In maxT(a, b) = a > b ? a : b, equal bigint arguments return the identical bigint value on both branches."
+    },
+    {
+      "file": "src/exact-clock/testing.ts",
+      "location": {
+        "start": { "line": 25, "column": 49 },
+        "end": { "line": 25, "column": 59 }
+      },
+      "mutatorName": "EqualityOperator",
+      "original": "a - b < 0n",
+      "replacement": "a - b <= 0n",
+      "reason": "In minT(a, b) = a - b < 0n ? a : b, equal bigint arguments return the identical bigint value on both branches."
+    }
+  ]
+}

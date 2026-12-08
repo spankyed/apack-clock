@@ -130,11 +130,7 @@ interface Entry {
 
 /** Strict total order on a heap: earliest `due` first, then lowest unique `order`. */
 const before = (a: Entry, b: Entry): boolean =>
-  a.due < b.due || (
-    a.due === b.due &&
-    // Stryker disable next-line EqualityOperator: every entry has a unique order, so < and <= are equivalent.
-    a.order < b.order
-  )
+  a.due < b.due || (a.due === b.due && a.order < b.order)
 
 const assertFinite = (ms: number): void => {
   if (!Number.isFinite(ms)) throw new RangeError(`A clock expects a finite wait in milliseconds, and was given ${String(ms)}`)

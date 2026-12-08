@@ -27,10 +27,8 @@ const u64 = new BigUint64Array(f64.buffer)
 const floatToBits = (x: number): bigint => { f64[0] = x; return u64[0]! }
 const bitsToFloat = (bits: bigint): number => { u64[0] = bits; return f64[0]! }
 
-// Stryker disable next-line EqualityOperator: equal values return the same bigint on either branch.
 const maxT = (a: bigint, b: bigint): bigint => (a > b ? a : b)
 // Uses `a - b < 0n` rather than `a < b` so both arguments must be bigint (guards against `undefined` at runtime).
-// Stryker disable next-line EqualityOperator: equal values return the same bigint on either branch.
 const minT = (a: bigint, b: bigint): bigint => (a - b < 0n ? a : b)
 
 /** Exact signed integer multiple of `2^-1074` represented by float64 `x` (`+Infinity` maps to `2^1024 = 1n << 2098n`). */

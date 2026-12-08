@@ -1189,6 +1189,20 @@ describe('setting the time of day', () => {
     fracD.clock.until(1_000_010.5, () => {})
     expect(fracD.at.set).toEqual([11])
 
+    // Exact tie on covered() (`left === armed.left - (raw - armed.armedAt)` while `ceil(left) < armedLeft(raw)`):
+    // keeps the existing timer without re-arming, and still re-arms when genuinely earlier.
+    const progWait = made()
+    progWait.at.mono = 10
+    progWait.at.wall = 10
+    progWait.clock.after(10.25, () => {})
+    progWait.at.mono = 10.5
+    progWait.at.wall = 10.5
+    progWait.clock.until(20.25, () => {})
+    expect(progWait.at.set).toEqual([11])
+    progWait.clock.until(20.125, () => {})
+    expect(progWait.at.set).toEqual([11, 10])
+    progWait.controller.close()
+
     // When wall was set back, a new deadline head whose distance by wall exceeds armed.ms does not churn the timer.
     const setBack = made()
     setBack.clock.now()

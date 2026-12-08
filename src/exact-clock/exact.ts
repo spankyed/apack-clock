@@ -50,7 +50,6 @@ const project = (value: bigint, floor: boolean): number => {
   const negative = value < 0n
   const magnitude = negative ? -value : value
   let bits: bigint
-  // Stryker disable next-line EqualityOperator: magnitude === HIDDEN encodes to the identical bit pattern (exp=1, frac=0) on both branches.
   if (magnitude < HIDDEN) {
     // Every integral number of units below the first normal value is an exactly representable subnormal.
     bits = magnitude

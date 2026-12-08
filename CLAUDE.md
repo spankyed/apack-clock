@@ -46,7 +46,9 @@ and this file holds internal design details, vocabulary, proof-domain bounds, an
 - `docs/temporal-contract.md` is the canonical contract; `docs/wont-do/` records intentionally declined optimizations and revisit triggers.
 - `scripts/` is what CI and a release run: build determinism, size ceilings, and deterministic complexity/resource
   checks (`package-check.mjs`), consumer runtime + TS 5.7 ES2023 typecheck smoke (`package-smoke.mjs`), `publint` +
-  `attw` (`package-lint.mjs`), and the check that no workflow publishes to npm (`workflows-check.mjs`).
+  `attw` (`package-lint.mjs`), the check that no workflow publishes to npm (`workflows-check.mjs`), and the
+  transformation-specific mutation acceptance gate (`mutation-gate.mjs` + `mutation-gate.test.mjs`, validating the raw
+  Stryker JSON report against `mutation-equivalents.json`).
 
 ## Internals to preserve
 
@@ -113,8 +115,11 @@ Use these eight words consistently across `src/`, comments, specs, and docs:
   a timer or the time except as the default of one.
 - **No dependencies at run time.** It runs in Node, browsers, and Web Workers from one source, with
   `erasableSyntaxOnly: true` and Node `>=24.12.0`.
-- **Every mutant is caught.** A line whose change no spec notices is a line nothing holds: add the case, or where the
-  change is mathematically equivalent, explain why on that line.
+- **Every mutant is caught.** A line whose change no spec notices is a line nothing holds: add the case, or where a
+  single transformation is mathematically equivalent under `docs/temporal-contract.md`, record its exact
+  `(file, sha256, location, mutatorName, original, replacement, reason)` entry in `mutation-equivalents.json`. Do not
+  use blanket `// Stryker disable` comments in `src/`; `scripts/mutation-gate.mjs` rejects them along with unknown
+  survivors, ignored mutants, incomplete runs, and source/exclusion drift while preserving raw Stryker scores.
 
 ## Commands
 
@@ -124,6 +129,7 @@ npm run typecheck:floor
 npm test
 npm run test:browser
 npm run mutants
+npm run mutants:check
 npm run build
 npm run package:check
 npm run package:lint
