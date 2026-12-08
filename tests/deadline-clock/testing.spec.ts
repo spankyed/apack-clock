@@ -960,10 +960,10 @@ describe('TestClock (@apackdev/clock/testing)', () => {
     exactOverflow.close()
     maxClock.close()
 
-    // Overflowing exact wall readings return `+Infinity` (never `NaN` or wrapped finite bits even at `exp >= 2048`).
+    // Finite positive wall sums past `Number.MAX_VALUE` saturate cleanly at `Number.MAX_VALUE` (never `NaN` or `+Infinity`).
     const wallInf = new TestClock({ wall: Number.MAX_VALUE })
     await wallInf.advance(Number.MAX_VALUE)
-    expect(() => wallInf.clock.now()).toThrow(/given Infinity/)
+    expect(wallInf.clock.now()).toBe(Number.MAX_VALUE)
     wallInf.close()
 
     const exp2048 = new TestClock({ wall: -Number.MAX_VALUE })
@@ -1625,5 +1625,23 @@ describe('TestClock (@apackdev/clock/testing)', () => {
     }
     // The runs do something with deadlines: across them these were asked for, and every one ran or was called off.
     expect(deadlinesAsked).toBeGreaterThan(100)
+  })
+
+  it('saturates finite positive virtual wall overflow at Number.MAX_VALUE so now() stays finite and suspended MAX_VALUE deadlines still fire', async () => {
+    const withoutSuspend = new TestClock({ wall: Number.MAX_VALUE })
+    await withoutSuspend.advance(2 ** 972)
+    expect(withoutSuspend.clock.now()).toBe(Number.MAX_VALUE)
+    withoutSuspend.close()
+
+    const suspended = new TestClock({ wall: Number.MAX_VALUE - 2 ** 971 })
+    let firedAt: number | undefined
+    suspended.clock.until(Number.MAX_VALUE, () => { firedAt = suspended.clock.now() })
+    suspended.suspend()
+    await suspended.advance(Number.MAX_VALUE)
+    suspended.resume()
+    expect(await suspended.next()).toBe(true)
+    expect(firedAt).toBe(Number.MAX_VALUE)
+    expect(suspended.waiting()).toBe(0)
+    suspended.close()
   })
 })

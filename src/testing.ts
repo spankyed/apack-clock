@@ -4,10 +4,11 @@
 // exercise production semantics (monotonic clamping, `AbortSignal`, `ClockClosedError`, one-callback-per-turn
 // isolation, and `suspend`/`resume`) with O(1) direct jumps to the first eligible representable instant.
 //
-// Monotonic time (`floor_f64(nowT)`) and wall time (`floor_f64(wallBase + (nowT - wallAnchorT))`) are downward-rounded
-// projections of one exact `BigInt` progression coordinate `nowT` in `2^-1074` ms units (mapping `[-MAX, MAX]` to
-// exact `floor_f64`, `(MAX, 2^1024)` to `MAX`, `>= 2^1024` to `+Infinity`, and `< -MAX` to `-Infinity`). Because
-// internal dispatch, `drain()`, `next()`, and `setWall()` never rebase `nowT`, side-effect-free callbacks never
+// Monotonic time (`floor_f64(nowT)`) and wall time (`min(floor_f64(wallBase + (nowT - wallAnchorT)), MAX)`) are
+// downward-rounded projections of one exact `BigInt` progression coordinate `nowT` in `2^-1074` ms units (monotonic
+// maps `[-MAX, MAX]` to exact `floor_f64`, `(MAX, 2^1024)` to `MAX`, `>= 2^1024` to `+Infinity`, and `< -MAX` to
+// `-Infinity`; finite positive wall sums saturate at `MAX` while explicit non-finite `setWall()` readings pass through).
+// Because internal dispatch, `drain()`, `next()`, and `setWall()` never rebase `nowT`, side-effect-free callbacks never
 // perturb virtual monotonic or wall trajectories.
 import { ClockController, clockInternals, type Clock } from './clock.ts'
 
@@ -138,7 +139,8 @@ export class TestClock {
     let wallBaseT: bigint | undefined = floatToExact(initialWall)
     let wallAnchorT = 0n
     const monoAtT = (t: bigint): number => exactToFloat(t, false)
-    const wallAtT = (t: bigint): number => (wallBaseT === undefined ? wallBase : exactToFloat(wallBaseT + (t - wallAnchorT), false))
+    const wallAtT = (t: bigint): number =>
+      wallBaseT === undefined ? wallBase : Math.min(exactToFloat(wallBaseT + (t - wallAnchorT), false), Number.MAX_VALUE)
 
     let stepLimitT: bigint | undefined
     let armed: (() => void) | undefined

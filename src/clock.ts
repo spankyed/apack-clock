@@ -162,17 +162,20 @@ const makeTurns = (): { readonly turn: ClockSources['turn']; close(): void } => 
   }
   const asked: Array<() => void> = []
   let channel: InstanceType<typeof MessageChannel> | undefined
-  let port1: { onmessage: (() => void) | null; unref?: () => void } | undefined
+  let port1: { onmessage: (() => void) | null; ref?: () => void; unref?: () => void } | undefined
   return {
     turn: (run) => {
       if (!channel) {
         channel = new MessageChannel()
         // Node's types omit `onmessage` on MessagePort, and both Node and browsers provide it.
-        port1 = channel.port1 as unknown as { onmessage: (() => void) | null; unref?: () => void }
-        port1.onmessage = () => { asked.shift()!() }
-        port1.unref?.()
+        port1 = channel.port1 as unknown as { onmessage: (() => void) | null; ref?: () => void; unref?: () => void }
+        port1.onmessage = () => {
+          port1!.unref?.()
+          asked.shift()!()
+        }
       }
       asked.push(run)
+      port1!.ref?.()
       channel.port2.postMessage(0)
     },
     close: () => {
@@ -287,36 +290,42 @@ export class ClockController {
     /** Sees to what is due first: asks for a turn if it is due now, or arms one hop if it is not. */
     const arm = (): void => {
       if (arming) { rearm = true; return }
-      if (running || closed || turning || suspended !== undefined) return
-      disarm()
-      const first = heap[0]
-      if (!first) return
-      const left = first.due - monotonic()
-      if (left <= 0) {
-        turning = true
-        from.turn(() => { turning = false; next() })
-        return
-      }
-      const token = {}
-      let shouldRearm = false
+      if (running || turning) return
       arming = true
       try {
-        const cancel = from.timer(Math.min(Math.ceil(left), MAX_TIMER_MS), () => {
-          if (armed?.token !== token) return
-          armed = undefined
-          next()
-        })
-        if (closed || suspended !== undefined || rearm) {
-          cancel()
-          shouldRearm = rearm
+        while (true) {
+          disarm()
           rearm = false
-        } else {
+          if (closed || suspended !== undefined) break
+          const first = heap[0]
+          if (!first) break
+          const left = first.due - monotonic()
+          if (left <= 0) {
+            turning = true
+            try {
+              from.turn(() => { turning = false; next() })
+            } catch (error) {
+              turning = false
+              throw error
+            }
+            break
+          }
+          const token = {}
+          const cancel = from.timer(Math.min(Math.ceil(left), MAX_TIMER_MS), () => {
+            if (armed?.token !== token) return
+            armed = undefined
+            next()
+          })
+          if (closed || suspended !== undefined || rearm) {
+            cancel()
+            continue
+          }
           armed = { token, cancel }
+          break
         }
       } finally {
         arming = false
       }
-      if (shouldRearm) arm()
     }
 
     /** Runs what is due first if its moment has arrived, and only it: each entry runs on a turn of its own. */
@@ -349,7 +358,15 @@ export class ClockController {
       }
       const wasHead = heap[0]
       const entry = push(due, run)
-      if (heap[0] !== wasHead) arm()
+      if (heap[0] !== wasHead) {
+        try {
+          arm()
+        } catch (error) {
+          entry.run = undefined
+          removeAt(heap, entry.index)
+          throw error
+        }
+      }
       return () => {
         if (heap[entry.index] !== entry) return
         const wasHead = entry.index === 0
@@ -396,16 +413,24 @@ export class ClockController {
         return
       }
       if (settled) cancel()
+      else if (signal?.aborted) {
+        cleanup()
+        cancel()
+        reject(signal.reason)
+      }
     })
 
     const close = (): void => {
       if (suspended !== undefined) finishSuspend(suspended, from.monotonic())
       closed = true
-      disarm()
       for (const entry of heap) entry.run = undefined
       heap.length = 0
       ownedTurns?.close()
-      for (const onClose of [...sleepers]) onClose()
+      try {
+        disarm()
+      } finally {
+        for (const onClose of [...sleepers]) onClose()
+      }
     }
 
     this.clock = Object.freeze({ now, monotonic, after, sleep })

@@ -118,7 +118,11 @@ its exact embedding `saidExact`).
     (computed in `Number` for `deadline-clock` and exact `BigInt` for `exact-clock`; this is an arbitration policy over
     observed samples and does not recover unobserved historical wall crossings) bounded below by the preceding
     observation boundary `clear`:
-    - If $\text{projected} > \text{clear}$: receives `due = projected` and retains ask-time `order`.
+    - If $\text{projected} > \text{clear}$: receives `due = projected` and retains ask-time `order`. Note that in
+      `deadline-clock`, `Number` rounding of `at - (said - target)` at very large `monotonic()` (where `said - target`
+      falls below 1 ULP of `at`) can collapse distinct unclamped wall targets to the same rounded `due`, falling back
+      to ask-time `order`; `exact-clock` computes `at - (saidExact - target)` without rounding and preserves exact
+      wall-target order.
     - If $\text{projected} \le \text{clear}$: clamped to `due = clear` and reassigned a fresh monotonically increasing
       `order` in wall-target order behind entries already assigned `clear`.
 - **Arbitration:** Eligible entries in `heap` dispatch in strict total order `(due, order)` (or `(due, seq)` in the
@@ -144,9 +148,11 @@ Guarantees hold within these explicit finite bounds:
   - Single exact `BigInt` coordinate `nowT` in $2^{-1074}$ ms units (never rebased on dispatch, `next()`, `drain()`, or
     `setWall()`).
   - Downward projections (`floor_f64`): $\text{mono}(t) = \lfloor t \cdot 2^{-1074} \rfloor_{\text{f64}}$ and
-    $\text{wall}(t) = \lfloor (\text{wallBaseT} + (t - \text{wallAnchorT})) \cdot 2^{-1074} \rfloor_{\text{f64}}$.
-    Saturation policy: $[-\mathrm{MAX}, \mathrm{MAX}]$ exact `floor_f64`, $(\mathrm{MAX}, 2^{1024})$ saturates to
-    `Number.MAX_VALUE`, $\ge 2^{1024}$ maps to `+Infinity`, $< -\mathrm{MAX}$ maps to `-Infinity`.
+    $\text{wall}(t) = \min\bigl(\lfloor (\text{wallBaseT} + (t - \text{wallAnchorT})) \cdot 2^{-1074} \rfloor_{\text{f64}},\; \mathrm{MAX}\bigr)$.
+    Saturation policy: monotonic maps $[-\mathrm{MAX}, \mathrm{MAX}]$ to exact `floor_f64`, $(\mathrm{MAX}, 2^{1024})$
+    to `Number.MAX_VALUE`, $\ge 2^{1024}$ to `+Infinity`, and $< -\mathrm{MAX}$ to `-Infinity`; finite positive virtual
+    wall sums saturate at `Number.MAX_VALUE` (matching `exact-clock/testing`) so finite deadlines remain reachable and
+    `now()` never sees a spurious `+Infinity`, while explicit non-finite `setWall()` readings pass through unchanged.
   - Minimal duration boundary selection: binary search over representable non-negative binary64 readings (`<= 65`
     evaluations) for the least `raw >= mono(nowT)` satisfying $P(x) \equiv M(x) \ge \text{due}$, guaranteeing
     $P(\text{raw}) = \text{true}$ and $P(\operatorname{pred}(\text{raw})) = \text{false}$ whenever `raw > mono(nowT)`.
@@ -166,13 +172,23 @@ Guarantees hold within these explicit finite bounds:
 
 ## 8. Registration Ownership, Cancellation & Failure Stopping States
 
-1. **Synchronous reentrancy during `timer()` / `turn()` registration:**
+1. **Synchronous reentrancy during `timer()`, `cancel()`, or `turn()` registration:**
    - `sleep()` establishes abort and close handling before invoking `after()`, uses a single settlement discipline with
      first-event-wins precedence between `abort` and `close`, cancels the entry immediately if settled synchronously
-     during registration, and removes both hooks on every terminal path (including failed admission).
-   - `arm()` guards timer registration with an `arming` state transition so synchronous `close()`, `suspend()`,
-     `suspend(); resume()`, or head cancellation inside `from.timer()` cancels the newly created timer immediately and
-     never leaves a live timer on a closed/suspended controller or holds two live timers simultaneously.
+     during registration (including when an earlier abort listener called `stopImmediatePropagation()`), and removes
+     both hooks on every terminal path (including failed admission).
+   - `arm()` guards the entire disarm-and-arm reconciliation loop iteratively (`O(1)` stack depth) with `arming = true`
+     and resets `rearm` in `finally`, so synchronous `after()`, `until()`, `close()`, `suspend()`, `suspend(); resume()`,
+     or head cancellation inside `disarm()`'s `cancel()` or `from.timer()` never holds two live timers, never leaks a
+     timer, never invokes `from.timer()` or `from.turn()` while suspended/closed, and drops stale cached source samples
+     before re-reconciling.
+   - If `from.turn()` or `from.timer()` throws synchronously during `after()` or `until()`, `turning` and `arming`
+     reset cleanly and the unadmitted entry is rolled back so no ghost wait or permanent deadlock remains.
+   - `close()` clears waiting queues and closes owned turn handles before invoking `disarm()` and always rejects
+     pending `sleep()` promises in `finally` even if a host timer `cancel()` throws; `suspend()` always disarms any
+     live timer in `finally` even if observing `wall` throws.
+   - Owned `MessageChannel` fallback turns ref `port1` while a turn is queued and unref it on delivery so pending turns
+     are not dropped on event-loop exit while idle clocks never hold Node open.
 2. **Invalid or overflowing arguments:** Throw/reject with `RangeError` while preserving all prior state (`elapsed`,
    `monotonic`, `now`, `waiting`).
 3. **Callback throws during dispatch / stepping:** Propagates to the caller; earlier callbacks have run, virtual time

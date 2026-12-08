@@ -754,31 +754,35 @@ describe('on the real time and timers', () => {
     }
   })
 
-  it('takes its turns from a message channel where there is no setImmediate, unrefs if available, reuses it, and closes it on close()', async () => {
+  it('takes its turns from a message channel where there is no setImmediate, refs around turns and unrefs when idle, reuses it, and closes it on close()', async () => {
     vi.stubGlobal('setImmediate', undefined)
     const RealMessageChannel = MessageChannel
     let created = 0
     let port1Closed = 0
     let port2Closed = 0
+    let refCalled = 0
     let unrefCalled = 0
-    let includeUnref = true
+    let includeRefUnref = true
     let lastPort1: { onmessage: unknown } | undefined
     vi.stubGlobal('MessageChannel', class {
-      port1: { onmessage: (() => void) | null; close: () => void; unref?: () => void }
+      port1: { onmessage: (() => void) | null; close: () => void; ref?: () => void; unref?: () => void }
       port2: InstanceType<typeof RealMessageChannel>['port2']
       constructor() {
         created++
         const real = new RealMessageChannel()
-        const realPort1 = real.port1 as unknown as { onmessage: (() => void) | null; close: () => void; unref?: () => void }
+        const realPort1 = real.port1 as unknown as { onmessage: (() => void) | null; close: () => void; ref?: () => void; unref?: () => void }
         const close1 = real.port1.close.bind(real.port1)
         const close2 = real.port2.close.bind(real.port2)
         real.port2.close = () => { port2Closed++; close2() }
-        const wrapped: { onmessage: (() => void) | null; close: () => void; unref?: () => void } = {
+        const wrapped: { onmessage: (() => void) | null; close: () => void; ref?: () => void; unref?: () => void } = {
           get onmessage() { return realPort1.onmessage },
           set onmessage(fn) { realPort1.onmessage = fn },
           close: () => { port1Closed++; close1() },
         }
-        if (includeUnref) wrapped.unref = () => { unrefCalled++; realPort1.unref?.() }
+        if (includeRefUnref) {
+          wrapped.ref = () => { refCalled++; realPort1.ref?.() }
+          wrapped.unref = () => { unrefCalled++; realPort1.unref?.() }
+        }
         this.port1 = wrapped
         this.port2 = real.port2
         lastPort1 = wrapped
@@ -793,7 +797,9 @@ describe('on the real time and timers', () => {
     await controller.clock.sleep(20)
     expect(ran).toEqual(['a', 'b after 1', 'c'])
     expect(created).toBe(1)
-    expect(unrefCalled).toBe(1)
+    expect(refCalled).toBeGreaterThanOrEqual(3)
+    expect(unrefCalled).toBe(refCalled)
+    const refsAfterFirst = refCalled
     controller.close()
     expect(lastPort1?.onmessage).toBeNull()
     expect(port1Closed).toBe(1)
@@ -804,13 +810,14 @@ describe('on the real time and timers', () => {
     const unused = new ClockController()
     unused.close()
     expect(created).toBe(1)
-    // Browser MessagePort lacks unref(): the channel still works cleanly without it.
-    includeUnref = false
+    // Browser MessagePort lacks ref()/unref(): the channel still works cleanly without them.
+    includeRefUnref = false
     const browserLike = new ClockController()
     await browserLike.clock.sleep(0)
     browserLike.close()
     expect(created).toBe(2)
-    expect(unrefCalled).toBe(1)
+    expect(refCalled).toBe(refsAfterFirst)
+    expect(unrefCalled).toBe(refsAfterFirst)
   })
 })
 

@@ -208,17 +208,20 @@ const makeTurns = (): { readonly turn: ClockSources['turn']; close(): void } => 
   }
   const asked: Array<() => void> = []
   let channel: InstanceType<typeof MessageChannel> | undefined
-  let port1: { onmessage: (() => void) | null; unref?: () => void } | undefined
+  let port1: { onmessage: (() => void) | null; ref?: () => void; unref?: () => void } | undefined
   return {
     turn: (run) => {
       if (!channel) {
         channel = new MessageChannel()
         // Node's types omit `onmessage` on MessagePort, and both Node and browsers provide it.
-        port1 = channel.port1 as unknown as { onmessage: (() => void) | null; unref?: () => void }
-        port1.onmessage = () => { asked.shift()!() }
-        port1.unref?.()
+        port1 = channel.port1 as unknown as { onmessage: (() => void) | null; ref?: () => void; unref?: () => void }
+        port1.onmessage = () => {
+          port1!.unref?.()
+          asked.shift()!()
+        }
       }
       asked.push(run)
+      port1!.ref?.()
       channel.port2.postMessage(0)
     },
     close: () => {
@@ -422,41 +425,52 @@ export class ClockController {
     const arm = (rawMono?: number, rawWall?: number): void => {
       if (arming) { rearm = true; return }
       if (running || closed || turning || suspended !== undefined) return
-      disarm()
-      if (waiting() === 0) return
-      const raw = rawMono ?? from.monotonic()
-      // The deadlines first: looking at the time of day may promote one into `heap`, where it is due at once.
-      const deadline = deadlineLeft(rawWall ?? (deadlines.length > 0 ? look(raw) : Number.NaN))
-      const wait = waitLeft(raw)
-      const left = Math.min(wait, deadline)
-      if (left <= 0) {
-        turning = true
-        from.turn(() => { turning = false; next() })
-        return
-      }
-      const token = {}
-      const ms = Math.min(Math.ceil(left), MAX_TIMER_MS)
-      let shouldRearm = false
       arming = true
       try {
-        const cancel = from.timer(ms, () => {
-          if (armed?.token !== token) return
-          armed = undefined
-          next()
-        })
-        if (closed || suspended !== undefined || rearm) {
-          cancel()
-          shouldRearm = rearm
-          rearm = false
-        } else {
+        while (true) {
+          disarm()
+          if (rearm) {
+            rawMono = undefined
+            rawWall = undefined
+            rearm = false
+          }
+          if (closed || suspended !== undefined) break
+          if (waiting() === 0) break
+          const raw = rawMono ?? from.monotonic()
+          // The deadlines first: looking at the time of day may promote one into `heap`, where it is due at once.
+          const deadline = deadlineLeft(rawWall ?? (deadlines.length > 0 ? look(raw) : Number.NaN))
+          const wait = waitLeft(raw)
+          const left = Math.min(wait, deadline)
+          if (left <= 0) {
+            turning = true
+            try {
+              from.turn(() => { turning = false; next() })
+            } catch (error) {
+              turning = false
+              throw error
+            }
+            break
+          }
+          const token = {}
+          const ms = Math.min(Math.ceil(left), MAX_TIMER_MS)
+          const cancel = from.timer(ms, () => {
+            if (armed?.token !== token) return
+            armed = undefined
+            next()
+          })
+          if (closed || suspended !== undefined || rearm) {
+            cancel()
+            continue
+          }
           // Of a wait and a deadline as far off, the timer is for both, and is kept as the wait's. With no wait, it is
           // the deadline's however far off that is: further than a number holds, it is as far as no wait at all.
           armed = { token, cancel, ms, left, armedAt: raw, queue: heap.length > 0 && wait <= deadline ? heap : deadlines }
+          break
         }
       } finally {
+        rearm = false
         arming = false
       }
-      if (shouldRearm) arm()
     }
 
     /** Runs the first due entry under the single `(due, order)` total order on `heap`, one entry per turn. */
@@ -506,19 +520,27 @@ export class ClockController {
       return said!
     }
 
-    /** Puts an entry in a heap, and returns what calls it off, which sets the timer again only where it was set for the first of that heap. */
-    const enqueue = (queue: Entry[], due: number, run: () => void): (() => void) => {
+    const drop = (entry: Entry): void => {
+      entry.run = undefined
+      removeAt(entry.queue, entry.index)
+    }
+
+    /** Puts an entry in a heap, and returns it with what calls it off (re-arming only when removing the armed heap's head). */
+    const enqueue = (queue: Entry[], due: number, run: () => void): { readonly entry: Entry; readonly cancel: () => void } => {
       const entry: Entry = { due, order: nextSeq++, run, queue, index: queue.length }
       queue.push(entry)
       siftUp(queue, entry.index)
-      return () => {
-        // A deadline moves from `deadlines` to `heap` once its time has come.
-        const held = entry.queue
-        if (held[entry.index] !== entry) return
-        const wasHead = entry.index === 0
-        entry.run = undefined
-        removeAt(held, entry.index)
-        if (wasHead && (armed?.queue === held || arming)) arm()
+      return {
+        entry,
+        cancel: () => {
+          // A deadline moves from `deadlines` to `heap` once its time has come.
+          const held = entry.queue
+          if (held[entry.index] !== entry) return
+          const wasHead = entry.index === 0
+          entry.run = undefined
+          removeAt(held, entry.index)
+          if (wasHead && (armed?.queue === held || arming)) arm()
+        },
       }
     }
 
@@ -533,8 +555,15 @@ export class ClockController {
         throw new RangeError(`A clock wait of ${String(ms)} ms overflows the monotonic deadline`)
       }
       const wasFirst = heap[0]
-      const cancel = enqueue(heap, due, run)
-      if (heap[0] !== wasFirst && !covered(due - at, raw)) arm(raw)
+      const { entry, cancel } = enqueue(heap, due, run)
+      if (heap[0] !== wasFirst && !covered(due - at, raw)) {
+        try {
+          arm(raw)
+        } catch (error) {
+          drop(entry)
+          throw error
+        }
+      }
       return cancel
     }
 
@@ -550,8 +579,13 @@ export class ClockController {
       const dueNow = time <= said! || deadlines.length < beforeCount
       const wasFirst = deadlines[0]
       // One whose time has come already joins `heap` at this look, identically to `after(0)`.
-      const cancel = time > said! ? enqueue(deadlines, time, run) : enqueue(heap, clear, run)
-      seeToDeadlines(raw, wall, deadlines[0] !== wasFirst, dueNow)
+      const { entry, cancel } = time > said! ? enqueue(deadlines, time, run) : enqueue(heap, clear, run)
+      try {
+        seeToDeadlines(raw, wall, deadlines[0] !== wasFirst, dueNow)
+      } catch (error) {
+        drop(entry)
+        throw error
+      }
       return cancel
     }
 
@@ -592,28 +626,40 @@ export class ClockController {
         return
       }
       if (settled) cancel()
+      else if (signal?.aborted) {
+        cleanup()
+        cancel()
+        reject(signal.reason)
+      }
     })
 
     const close = (): void => {
       if (suspended !== undefined) finishSuspend(suspended, from.monotonic())
       closed = true
-      disarm()
       for (const queue of [heap, deadlines]) {
         for (const entry of queue) entry.run = undefined
         queue.length = 0
       }
       ownedTurns?.close()
-      for (const onClose of [...sleepers]) onClose()
+      try {
+        disarm()
+      } finally {
+        for (const onClose of [...sleepers]) onClose()
+      }
     }
 
     this.clock = Object.freeze({ now, monotonic, after, until, sleep })
     this.waiting = waiting
     this.suspend = () => {
       if (closed || suspended !== undefined) return
-      suspended = from.monotonic()
-      // A deadline whose time comes while suspended became due no earlier than this.
-      if (deadlines.length > 0) look(suspended)
-      disarm()
+      const raw = from.monotonic()
+      suspended = raw
+      try {
+        // A deadline whose time comes while suspended became due no earlier than this.
+        if (deadlines.length > 0) look(raw)
+      } finally {
+        disarm()
+      }
     }
     this.resume = () => {
       if (suspended === undefined) return

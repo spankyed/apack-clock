@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { ClockController } from '../../src/exact-clock/clock.ts'
 import { exactMonotonicSources, exactToFloat, exactToFloor, floatToExact } from '../../src/exact-clock/exact.ts'
 import { TestClock, type TestClockOptions } from '../../src/exact-clock/testing.ts'
-import { defineRegistrationLifecycleTests } from '../support/registration-lifecycle.ts'
+import { defineDeadlineRegistrationLifecycleTests, defineRegistrationLifecycleTests } from '../support/registration-lifecycle.ts'
 
 /** These cases specify observable behavior, independently of heap layout and virtual event selection. */
 const withTestClock = async <T>(work: (clock: TestClock) => Promise<T>, options: TestClockOptions = {}): Promise<T> => {
@@ -444,3 +444,4 @@ describe('shared exact active-time prototype contract', () => {
 })
 
 defineRegistrationLifecycleTests('@apackdev/clock/exact-clock', (sources) => new ClockController(sources))
+defineDeadlineRegistrationLifecycleTests('@apackdev/clock/exact-clock', (sources) => new ClockController(sources))
