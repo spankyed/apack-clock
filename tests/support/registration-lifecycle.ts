@@ -921,6 +921,27 @@ export const defineDeadlineRegistrationLifecycleTests = (
       expect(events).toEqual(['wall:before-after', 'wall:after-done', 'timer:cancel'])
       expect(host.waiting()).toBe(2)
       host.close()
+
+      // Even if suspend()'s finally disarm() throws, the reentrantly admitted after() wait stays registered.
+      let reenterThrow = false
+      let throwHost!: DeadlineVariantClockController
+      throwHost = createController({
+        monotonic: () => 0,
+        wall: () => {
+          if (reenterThrow) {
+            reenterThrow = false
+            throwHost.clock.after(10, () => {})
+          }
+          return 1_000
+        },
+        turn: () => {},
+        timer: () => () => { throw new Error('cancel-boom') },
+      })
+      throwHost.clock.until(1_100, () => {})
+      reenterThrow = true
+      expect(() => throwHost.suspend()).toThrow('cancel-boom')
+      expect(throwHost.waiting()).toBe(2)
+      throwHost.close()
     })
   })
 }

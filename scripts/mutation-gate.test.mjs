@@ -121,6 +121,8 @@ describe('scripts/mutation-gate.mjs', () => {
       assert.equal(res.passed, false)
       assert.equal(res.directiveViolations.length, 1)
       assert.equal(res.unexpectedIgnored.length, 1)
+      // Ignored allowlisted mutant is already reported as unexpectedIgnored and must not emit a misleading "not found" drift error.
+      assert.equal(res.staleEquivalents.length, 0)
     } finally {
       fx.cleanup()
     }
@@ -283,6 +285,7 @@ describe('scripts/mutation-gate.mjs', () => {
   it('rejects missing reports with consistent result shape, incomplete mutants, scope mismatches, and bad CLI flags', () => {
     assert.throws(() => parseArgs(['--report']), /Missing value for --report/)
     assert.throws(() => parseArgs(['--report', '--variant', 'all']), /Missing value for --report/)
+    assert.throws(() => parseArgs(['--variant', 'bogus']), /Unsupported CLOCK_VARIANT/)
     assert.throws(() => parseArgs(['--bogus']), /Unknown argument: --bogus/)
 
     const fx = makeFixture({
@@ -311,6 +314,43 @@ describe('scripts/mutation-gate.mjs', () => {
       assert.match(missingReport.errors.join('\n'), /Missing Stryker JSON report/)
     } finally {
       fx.cleanup()
+    }
+  })
+
+  it('rejects unlisted src/**/*.ts files and non-source files in ledger.files during default-scope validation', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'apack-mutation-scope-'))
+    try {
+      fs.mkdirSync(path.join(dir, 'src'), { recursive: true })
+      fs.writeFileSync(path.join(dir, 'src/clock.ts'), SAMPLE_SOURCE, 'utf8')
+      fs.writeFileSync(path.join(dir, 'src/testing.ts'), SAMPLE_SOURCE, 'utf8')
+      fs.writeFileSync(path.join(dir, 'src/index.ts'), 'export {}\n', 'utf8')
+      fs.writeFileSync(path.join(dir, 'src/unlisted.ts'), SAMPLE_SOURCE, 'utf8')
+      fs.writeFileSync(path.join(dir, 'README.md'), '# readme\n', 'utf8')
+      fs.writeFileSync(
+        path.join(dir, 'mutation-equivalents.json'),
+        JSON.stringify({
+          schemaVersion: 1,
+          files: {
+            'README.md': { sha256: computeSourceSha256('# readme\n') },
+          },
+          equivalents: [{
+            file: 'README.md',
+            location: { start: { line: 1, column: 1 }, end: { line: 1, column: 8 } },
+            mutatorName: 'StringLiteral',
+            original: '# readme',
+            replacement: '""',
+            reason: 'Non-source file should be rejected by default-scope ledger validation.',
+          }],
+        }, null, 2),
+        'utf8',
+      )
+
+      const checked = validateLedger({ rootDir: dir, variant: 'clock' })
+      assert.equal(checked.valid, false)
+      assert.match(checked.errors.join('\n'), /Unlisted source file.*src\/unlisted\.ts/)
+      assert.match(checked.errors.join('\n'), /not a known mutated source file.*README\.md/)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
     }
   })
 

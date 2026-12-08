@@ -95,7 +95,8 @@ jobs:
           if [ "$variant" = "all" ]; then
             mutant_variants='["clock","deadline-clock","exact-clock"]'
           elif [ "$variant" = "none" ]; then
-            mutant_variants='[]'
+            # Non-empty placeholder; the `mutants` job is skipped by `if: needs.changes.outputs.variant != 'none'`.
+            mutant_variants='["none"]'
           else
             mutant_variants="[\"$variant\"]"
           fi

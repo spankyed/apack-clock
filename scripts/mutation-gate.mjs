@@ -255,6 +255,7 @@ export const validateLedger = ({
     return { valid: false, scopeFiles, scanFiles, scopeSet, errors, fingerprintMismatches, directiveViolations, scopeViolations, ledgerEntriesByKey, scopedLedgerEntries, readDiskFile, diskHashes }
   }
 
+  const allKnownFiles = customScope ? null : new Set(allowedFilesForVariant('all').map(normalizeRelPath))
   const ledgerFileFingerprints = new Map()
   const ledgerFileRefCounts = new Map()
   for (const [rawFile, meta] of Object.entries(ledger.files)) {
@@ -263,6 +264,12 @@ export const validateLedger = ({
       continue
     }
     const file = normalizeRelPath(rawFile)
+    if (allKnownFiles && !allKnownFiles.has(file)) {
+      const msg = `Ledger file is not a known mutated source file: ${file}`
+      scopeViolations.push(msg)
+      errors.push(msg)
+      continue
+    }
     if (ledgerFileFingerprints.has(file)) {
       errors.push(`Duplicate ledger.files entry after normalization: ${file}`)
       continue
@@ -557,6 +564,7 @@ export const evaluateMutationGate = ({
         case 'Ignored': {
           counts.ignored++
           fileCounts.ignored++
+          if (allow && !matchedStatusByKey.has(key)) matchedStatusByKey.set(key, 'Ignored')
           const desc = `${file} ${formatLoc(mutant.location)} [${mutant.mutatorName}] -> ${JSON.stringify(mutant.replacement)} (${mutant.statusReason ?? 'ignored'})`
           unexpectedIgnored.push(desc)
           errors.push(`Unexpected ignored mutant: ${desc}`)
@@ -565,6 +573,7 @@ export const evaluateMutationGate = ({
         case 'NoCoverage': {
           counts.noCoverage++
           fileCounts.noCoverage++
+          if (allow && !matchedStatusByKey.has(key)) matchedStatusByKey.set(key, 'NoCoverage')
           const desc = `${file} ${formatLoc(mutant.location)} [${mutant.mutatorName}] -> ${JSON.stringify(mutant.replacement)}`
           unexpectedIncomplete.push(`NoCoverage: ${desc}`)
           errors.push(`Uncovered mutant (NoCoverage): ${desc}`)
@@ -577,6 +586,7 @@ export const evaluateMutationGate = ({
           else if (status === 'RuntimeError') counts.runtimeError++
           else counts.pending++
           fileCounts.other++
+          if (allow && !matchedStatusByKey.has(key)) matchedStatusByKey.set(key, status)
           const desc = `${status}: ${file} ${formatLoc(mutant.location)} [${mutant.mutatorName}] -> ${JSON.stringify(mutant.replacement)}`
           unexpectedIncomplete.push(desc)
           errors.push(`Incomplete/errored mutant: ${desc}`)
@@ -585,6 +595,7 @@ export const evaluateMutationGate = ({
         default: {
           counts.unknown++
           fileCounts.other++
+          if (allow && !matchedStatusByKey.has(key)) matchedStatusByKey.set(key, 'Unknown')
           const desc = `Unknown status ${JSON.stringify(status)}: ${file} ${formatLoc(mutant.location)}`
           unexpectedIncomplete.push(desc)
           errors.push(desc)
@@ -597,10 +608,11 @@ export const evaluateMutationGate = ({
   // 5. Reject exclusion drift: every scoped ledger entry must match an existing Survived or Timeout mutant in this run.
   // An equivalent mutant cannot be Killed by a deterministic assertion test; Timeout (including a single-test Vitest
   // timeout) is permitted because slow proof suites can hit timeouts without implying a behavioral difference.
+  // Non-detected invalid statuses (Ignored, NoCoverage, errors) already failed in step 4 and are not mislabeled as missing.
   const staleEquivalents = []
   for (const entry of scopedLedgerEntries) {
     const observed = matchedStatusByKey.get(entry.key)
-    if (observed !== 'Survived' && observed !== 'Timeout' && observed !== 'Mismatch') {
+    if (observed === undefined || observed === 'Killed') {
       const why = observed === 'Killed' ? 'was killed by tests (not equivalent)' : 'not found in Stryker report'
       const desc = `${entry.file} ${formatLoc(entry.location)} [${entry.mutatorName}] ${JSON.stringify(entry.original)} -> ${JSON.stringify(entry.replacement)} (${why})`
       staleEquivalents.push(desc)
@@ -663,6 +675,7 @@ export const parseArgs = (argv) => {
     else if (arg === '--variant') opts.variant = next
     else if (arg === '--root') opts.rootDir = path.resolve(next)
   }
+  expectedFilesForVariant(opts.variant)
   return opts
 }
 
