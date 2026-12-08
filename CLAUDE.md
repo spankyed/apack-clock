@@ -82,7 +82,8 @@ See [docs/temporal-contract.md](docs/temporal-contract.md) for the full specific
   loops queued before the `MessageChannel` barrier settles.
 - **Relational & trajectory claims:** invariance across `advance()`, `drain()`, and repeated `next()`, and invariance
   to side-effect-free callbacks, assume controlled observations (no unmodeled external nondeterminism, and in
-  `deadline-clock`, no added/removed wall-observing `until()` calls that shift `said` across wall jumps).
+  `deadline-clock` and `exact-clock`, no added/removed wall-observing `until()` calls that shift `said` across wall
+  jumps).
 - **Exact-deadline domain:** on the two `Number` profiles, always distinguish between the stored `Number` deadline
   (`monotonic() + ms`), the first eligible representable `Number` raw reading (`activeAtRaw(raw) >= due`), and the
   first eligible exact virtual coordinate (`nowT` in `2^-1074` ms units); on `exact-clock`, the authoritative deadline

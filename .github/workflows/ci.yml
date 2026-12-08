@@ -50,6 +50,9 @@ jobs:
             run_clock=true
             run_deadline=true
             run_exact=true
+            mutate_clock=true
+            mutate_deadline=true
+            mutate_exact=true
           else
             changed=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")
             echo "Changed files:"
@@ -57,27 +60,38 @@ jobs:
             run_clock=false
             run_deadline=false
             run_exact=false
+            mutate_clock=false
+            mutate_deadline=false
+            mutate_exact=false
             while IFS= read -r file; do
               [ -z "$file" ] && continue
               case "$file" in
                 src/exact-clock/*|tests/exact-clock/*)
                   run_exact=true
+                  mutate_exact=true
                   ;;
                 src/deadline-clock/*|tests/deadline-clock/*)
                   run_deadline=true
+                  mutate_deadline=true
                   ;;
                 src/clock.ts|src/testing.ts|src/index.ts)
-                  # Default runtime/driver edits also exercise deadline-clock's cross-variant differential parity suite.
+                  # Default runtime/driver edits also exercise deadline-clock's cross-variant differential parity suite
+                  # without forcing mutation runs on untouched deadline-clock or exact-clock sources.
                   run_clock=true
                   run_deadline=true
+                  mutate_clock=true
                   ;;
                 tests/*.spec.ts)
                   run_clock=true
+                  mutate_clock=true
                   ;;
                 package.json|package-lock.json|tsconfig*.json|vitest*.ts|stryker.config.mjs|mutation-equivalents.json|.github/workflows/*|scripts/*|tests/support/*)
                   run_clock=true
                   run_deadline=true
                   run_exact=true
+                  mutate_clock=true
+                  mutate_deadline=true
+                  mutate_exact=true
                   ;;
               esac
             done <<< "$changed"
@@ -97,13 +111,17 @@ jobs:
           else
             variant="none"
           fi
-          if [ "$variant" = "all" ]; then
-            mutant_variants='["clock","deadline-clock","exact-clock"]'
-          elif [ "$variant" = "none" ]; then
+          mutant_list=()
+          [ "$mutate_clock" = "true" ] && mutant_list+=('"clock"')
+          [ "$mutate_deadline" = "true" ] && mutant_list+=('"deadline-clock"')
+          [ "$mutate_exact" = "true" ] && mutant_list+=('"exact-clock"')
+          if [ "${#mutant_list[@]}" -eq 0 ]; then
             # Non-empty placeholder; the `mutants` job is skipped by `if: needs.changes.outputs.variant != 'none'`.
             mutant_variants='["none"]'
           else
-            mutant_variants="[\"$variant\"]"
+            IFS=,
+            mutant_variants="[${mutant_list[*]}]"
+            unset IFS
           fi
           echo "variant=$variant" | tee -a "$GITHUB_OUTPUT"
           echo "mutant_variants=$mutant_variants" | tee -a "$GITHUB_OUTPUT"
