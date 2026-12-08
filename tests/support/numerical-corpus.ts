@@ -38,7 +38,7 @@ export type CorpusOp =
   | { readonly kind: 'setWall'; readonly wall: number }
   | { readonly kind: 'after'; readonly id: string; readonly ms: number }
   | { readonly kind: 'until'; readonly id: string; readonly target: number }
-  | { readonly kind: 'next'; readonly expectFired?: boolean; readonly checkTieArbitration?: boolean }
+  | { readonly kind: 'next'; readonly checkTieArbitration?: boolean }
 
 export interface CorpusHistory {
   readonly id: string
@@ -65,7 +65,39 @@ interface FiredEvent {
   readonly id: string
   readonly elapsed: number
   readonly active: number
-  readonly wall: number | undefined
+  readonly wall: number
+}
+
+interface BaseCandidate {
+  readonly kind: 'wait' | 'deadline'
+  readonly id: string
+}
+
+interface Certificate<C extends BaseCandidate = BaseCandidate> {
+  readonly candidate: C
+  readonly firstT: bigint
+  readonly crossingKind: 'already-eligible' | 'strict-future'
+}
+
+interface ProfileOracle {
+  nowT: bigint
+  isSuspended(): boolean
+  hasDeadlines(): boolean
+  waitingCount(): number
+  elapsedAt(t: bigint): number
+  activeAt(t: bigint): number
+  currentActive(): number
+  observeWallAt(t: bigint): number
+  after(id: string, ms: number): void
+  until(id: string, target: number): void
+  suspend(): void
+  resume(): void
+  setWall(wall: number): void
+  advanceEndpoint(ms: number): bigint
+  allCertificates(): readonly Certificate[]
+  assertStrictFuturePredecessor(cert: Certificate, minT: bigint, ctx: (detail: string) => string): void
+  pickArbitrationWinnerAt(minT: bigint): { readonly id: string }
+  removeById(id: string): void
 }
 
 const formatOp = (op: CorpusOp): string => {
@@ -74,7 +106,7 @@ const formatOp = (op: CorpusOp): string => {
     case 'setWall': return `setWall(${oracleHex(op.wall)})`
     case 'after': return `after(${JSON.stringify(op.id)}, ${oracleHex(op.ms)})`
     case 'until': return `until(${JSON.stringify(op.id)}, ${oracleHex(op.target)})`
-    case 'next': return `next(${op.expectFired === false ? 'idle' : 'fire'})`
+    case 'next': return op.checkTieArbitration ? 'next(checkTie)' : 'next()'
     case 'suspend': return 'suspend()'
     case 'resume': return 'resume()'
   }
@@ -98,16 +130,14 @@ const maxBig = (a: bigint, b: bigint): bigint => (a >= b ? a : b)
 
 // ─── Independent Number-Profile Rational Oracle ───────────────────────────────────────────────────────────────────────
 
-interface NumberWait {
+interface NumberWait extends BaseCandidate {
   readonly kind: 'wait'
-  readonly id: string
   readonly ticket: number
   readonly due: number
 }
 
-interface NumberDeadline {
+interface NumberDeadline extends BaseCandidate {
   readonly kind: 'deadline'
-  readonly id: string
   readonly ticket: number
   readonly target: number
   readonly targetT: bigint
@@ -115,13 +145,7 @@ interface NumberDeadline {
 
 type NumberCandidate = NumberWait | NumberDeadline
 
-interface CandidateCertificate {
-  readonly candidate: NumberCandidate
-  readonly firstT: bigint
-  readonly crossingKind: 'already-eligible' | 'strict-future'
-}
-
-class NumberOracle {
+class NumberOracle implements ProfileOracle {
   nowT = 0n
   wallBaseT: bigint
   wallAnchorT = 0n
@@ -140,37 +164,30 @@ class NumberOracle {
     this.supportsWall = supportsWall
   }
 
-  rawAtT(t: bigint): number {
-    return oracleFloorF64(t)
-  }
-
-  wallAtT(t: bigint): number {
-    return oracleFloorF64(this.wallBaseT + (t - this.wallAnchorT))
-  }
-
-  activeAtRaw(raw: number): number {
-    return Math.min(this.activeBase + (raw - this.resumeAnchor), raw)
-  }
-
-  currentRaw(): number {
-    return this.suspendedRaw ?? this.rawAtT(this.nowT)
-  }
-
-  currentActive(): number {
-    return this.activeAtRaw(this.currentRaw())
-  }
+  isSuspended(): boolean { return this.suspendedRaw !== undefined }
+  hasDeadlines(): boolean { return this.deadlines.length > 0 }
+  waitingCount(): number { return this.waits.length + this.deadlines.length }
+  elapsedAt(t: bigint): number { return oracleFloorF64(t) }
+  wallAtT(t: bigint): number { return oracleFloorF64(this.wallBaseT + (t - this.wallAnchorT)) }
+  activeAtRaw(raw: number): number { return Math.min(this.activeBase + (raw - this.resumeAnchor), raw) }
+  activeAt(t: bigint): number { return this.activeAtRaw(this.elapsedAt(t)) }
+  currentRaw(): number { return this.suspendedRaw ?? this.elapsedAt(this.nowT) }
+  currentActive(): number { return this.activeAtRaw(this.currentRaw()) }
 
   effectiveSaidAt(t: bigint): number {
     const w = this.wallAtT(t)
     return this.said === undefined ? w : Math.max(this.said, w)
   }
 
-  /** Models `look(raw)` wall-deadline promotion at `(t, raw)`. */
+  observeWallAt(t: bigint): number {
+    this.said = this.effectiveSaidAt(t)
+    return this.said
+  }
+
   lookAt(t: bigint, raw: number): void {
     const wall = this.wallAtT(t)
     this.said = this.said === undefined ? wall : Math.max(this.said, wall)
     const at = this.activeAtRaw(raw)
-    // Promote all deadlines with `target <= said` in ascending `(target, ticket)` order.
     this.deadlines.sort((a, b) => (a.target !== b.target ? a.target - b.target : a.ticket - b.ticket))
     while (this.deadlines.length > 0 && this.deadlines[0]!.target <= this.said) {
       const d = this.deadlines.shift()!
@@ -184,47 +201,96 @@ class NumberOracle {
     this.clear = at
   }
 
-  /** Independently computes the first eligible coordinate for a single pending wait or deadline at `this.nowT`. */
-  certifyCandidate(c: NumberCandidate): CandidateCertificate {
-    const curRaw = this.rawAtT(this.nowT)
-    if (c.kind === 'wait') {
-      if (this.activeAtRaw(curRaw) >= c.due) {
-        return { candidate: c, firstT: this.nowT, crossingKind: 'already-eligible' }
-      }
-      const minRaw = oracleFirstRawAtOrAfter(curRaw, (r) => this.activeAtRaw(r) >= c.due)
-      const firstT = oracleExactOf(minRaw)
-      return { candidate: c, firstT, crossingKind: 'strict-future' }
-    }
-    const effSaid = this.effectiveSaidAt(this.nowT)
-    if (c.target <= effSaid) {
-      return { candidate: c, firstT: this.nowT, crossingKind: 'already-eligible' }
-    }
-    const firstT = this.wallAnchorT + (c.targetT - this.wallBaseT)
-    return { candidate: c, firstT, crossingKind: 'strict-future' }
+  after(id: string, ms: number): void {
+    const due = this.currentActive() + ms
+    this.waits.push({ kind: 'wait', id, ticket: this.nextTicket++, due })
   }
 
-  allCertificates(): CandidateCertificate[] {
-    return [
-      ...this.waits.map((w) => this.certifyCandidate(w)),
-      ...this.deadlines.map((d) => this.certifyCandidate(d)),
-    ]
+  until(id: string, target: number): void {
+    this.lookAt(this.nowT, this.currentRaw())
+    if (target <= this.said!) {
+      this.waits.push({ kind: 'wait', id, ticket: this.nextTicket++, due: this.clear })
+    } else {
+      this.deadlines.push({ kind: 'deadline', id, ticket: this.nextTicket++, target, targetT: oracleExactOf(target) })
+    }
   }
 
-  /** Computes the documented Number-profile `advance(ms)` endpoint `endT`. */
+  suspend(): void {
+    if (this.suspendedRaw !== undefined) return
+    const raw = this.elapsedAt(this.nowT)
+    this.suspendedRaw = raw
+    if (this.supportsWall && this.deadlines.length > 0) this.lookAt(this.nowT, raw)
+  }
+
+  resume(): void {
+    if (this.suspendedRaw === undefined) return
+    const raw = this.elapsedAt(this.nowT)
+    if (raw !== this.suspendedRaw) {
+      this.activeBase = this.activeAtRaw(this.suspendedRaw)
+      this.resumeAnchor = raw
+    }
+    this.suspendedRaw = undefined
+    if (this.supportsWall && this.deadlines.length > 0) this.lookAt(this.nowT, raw)
+  }
+
+  setWall(wall: number): void {
+    this.wallBaseT = oracleExactOf(wall)
+    this.wallAnchorT = this.nowT
+  }
+
   advanceEndpoint(ms: number): bigint {
     const exactEndT = this.nowT + oracleExactOf(ms)
     if (this.suspendedRaw !== undefined) return exactEndT
     const targetActive = this.currentActive() + ms
-    const minRaw = oracleFirstRawAtOrAfter(this.rawAtT(this.nowT), (r) => this.activeAtRaw(r) >= targetActive)
+    const minRaw = oracleFirstRawAtOrAfter(this.elapsedAt(this.nowT), (r) => this.activeAtRaw(r) >= targetActive)
     return maxBig(exactEndT, oracleExactOf(minRaw))
   }
 
-  /** Selects the expected equal-time winner after promoting deadlines at `minT` (separate from min-crossing certificate). */
-  pickArbitrationWinnerAt(minT: bigint): NumberWait {
-    const raw = this.rawAtT(minT)
-    if (this.supportsWall && this.deadlines.length > 0) {
-      this.lookAt(minT, raw)
+  private certify(c: NumberCandidate): Certificate<NumberCandidate> {
+    const curRaw = this.elapsedAt(this.nowT)
+    if (c.kind === 'wait') {
+      if (this.activeAtRaw(curRaw) >= c.due) return { candidate: c, firstT: this.nowT, crossingKind: 'already-eligible' }
+      const minRaw = oracleFirstRawAtOrAfter(curRaw, (r) => this.activeAtRaw(r) >= c.due)
+      return { candidate: c, firstT: oracleExactOf(minRaw), crossingKind: 'strict-future' }
     }
+    if (c.target <= this.effectiveSaidAt(this.nowT)) return { candidate: c, firstT: this.nowT, crossingKind: 'already-eligible' }
+    return { candidate: c, firstT: this.wallAnchorT + (c.targetT - this.wallBaseT), crossingKind: 'strict-future' }
+  }
+
+  allCertificates(): Certificate<NumberCandidate>[] {
+    return [...this.waits.map((w) => this.certify(w)), ...this.deadlines.map((d) => this.certify(d))]
+  }
+
+  assertStrictFuturePredecessor(cert: Certificate, minT: bigint, ctx: (detail: string) => string): void {
+    const c = cert.candidate as NumberCandidate
+    if (c.kind === 'wait') {
+      const expectedElapsed = this.elapsedAt(minT)
+      const prevRaw = oraclePrevFinite(expectedElapsed)
+      expect(
+        this.activeAtRaw(prevRaw),
+        ctx(`strict-future duration predecessor ${oracleHex(prevRaw)} must be ineligible (< due ${oracleHex(c.due)})`),
+      ).toBeLessThan(c.due)
+      expect(
+        this.activeAtRaw(expectedElapsed),
+        ctx('selected duration crossing must satisfy active >= due'),
+      ).toBeGreaterThanOrEqual(c.due)
+      return
+    }
+    const prevWall = this.wallAtT(minT - 1n)
+    const atWall = this.wallAtT(minT)
+    expect(
+      prevWall,
+      ctx(`strict-future wall predecessor at minT-1 (${oracleHex(prevWall)}) must be < target ${oracleHex(c.target)}`),
+    ).toBeLessThan(c.target)
+    expect(
+      atWall,
+      ctx(`selected wall crossing (${oracleHex(atWall)}) must be >= target ${oracleHex(c.target)}`),
+    ).toBeGreaterThanOrEqual(c.target)
+  }
+
+  pickArbitrationWinnerAt(minT: bigint): NumberWait {
+    const raw = this.elapsedAt(minT)
+    if (this.supportsWall && this.deadlines.length > 0) this.lookAt(minT, raw)
     const at = this.activeAtRaw(raw)
     const eligible = this.waits.filter((w) => w.due <= at)
     eligible.sort((a, b) => (a.due !== b.due ? a.due - b.due : a.ticket - b.ticket))
@@ -241,16 +307,14 @@ class NumberOracle {
 
 // ─── Independent Exact-Profile Rational Oracle ────────────────────────────────────────────────────────────────────────
 
-interface ExactWait {
+interface ExactWait extends BaseCandidate {
   readonly kind: 'wait'
-  readonly id: string
   readonly ticket: number
   readonly dueT: bigint
 }
 
-interface ExactDeadline {
+interface ExactDeadline extends BaseCandidate {
   readonly kind: 'deadline'
-  readonly id: string
   readonly ticket: number
   readonly target: number
   readonly targetT: bigint
@@ -258,13 +322,7 @@ interface ExactDeadline {
 
 type ExactCandidate = ExactWait | ExactDeadline
 
-interface ExactCandidateCertificate {
-  readonly candidate: ExactCandidate
-  readonly firstT: bigint
-  readonly crossingKind: 'already-eligible' | 'strict-future'
-}
-
-class ExactOracle {
+class ExactOracle implements ProfileOracle {
   nowT = 0n
   wallBaseT: bigint
   wallAnchorT = 0n
@@ -282,36 +340,34 @@ class ExactOracle {
     this.wallBaseT = oracleExactOf(initialWall)
   }
 
-  elapsedAtT(t: bigint): number {
-    return oracleNearestEvenF64(t)
-  }
-
-  wallAtT(t: bigint): number {
-    return oracleFloorF64(this.wallBaseT + (t - this.wallAnchorT))
-  }
-
-  activeAtT(t: bigint): bigint {
-    return this.activeBaseT + (t - this.resumeAnchorT)
-  }
-
-  currentActiveT(): bigint {
-    return this.activeAtT(this.suspendedT ?? this.nowT)
-  }
+  isSuspended(): boolean { return this.suspendedT !== undefined }
+  hasDeadlines(): boolean { return this.deadlines.length > 0 }
+  waitingCount(): number { return this.waits.length + this.deadlines.length }
+  elapsedAt(t: bigint): number { return oracleNearestEvenF64(t) }
+  wallAtT(t: bigint): number { return oracleFloorF64(this.wallBaseT + (t - this.wallAnchorT)) }
+  activeAtT(t: bigint): bigint { return this.activeBaseT + (t - this.resumeAnchorT) }
+  activeAt(t: bigint): number { return oracleNearestEvenF64(this.activeAtT(t)) }
+  currentActiveT(): bigint { return this.activeAtT(this.suspendedT ?? this.nowT) }
+  currentActive(): number { return oracleNearestEvenF64(this.currentActiveT()) }
 
   effectiveSaidAt(t: bigint): number {
     const w = this.wallAtT(t)
     return this.said === undefined ? w : Math.max(this.said, w)
   }
 
-  lookAt(t: bigint, rawT: bigint): void {
-    const wall = this.wallAtT(t)
-    this.said = this.said === undefined ? wall : Math.max(this.said, wall)
+  observeWallAt(t: bigint): number {
+    this.said = this.effectiveSaidAt(t)
     this.saidT = oracleExactOf(this.said)
+    return this.said
+  }
+
+  lookAt(t: bigint, rawT: bigint): void {
+    this.observeWallAt(t)
     const at = this.activeAtT(rawT)
     this.deadlines.sort((a, b) => (a.targetT !== b.targetT ? (a.targetT < b.targetT ? -1 : 1) : a.ticket - b.ticket))
-    while (this.deadlines.length > 0 && this.deadlines[0]!.targetT <= this.saidT) {
+    while (this.deadlines.length > 0 && this.deadlines[0]!.targetT <= this.saidT!) {
       const d = this.deadlines.shift()!
-      const projected = at - (this.saidT - d.targetT)
+      const projected = at - (this.saidT! - d.targetT)
       if (projected <= this.clearT) {
         this.waits.push({ kind: 'wait', id: d.id, ticket: this.nextTicket++, dueT: this.clearT })
       } else {
@@ -321,34 +377,84 @@ class ExactOracle {
     this.clearT = at
   }
 
-  certifyCandidate(c: ExactCandidate): ExactCandidateCertificate {
-    if (c.kind === 'wait') {
-      const curActive = this.activeAtT(this.nowT)
-      if (curActive >= c.dueT) {
-        return { candidate: c, firstT: this.nowT, crossingKind: 'already-eligible' }
-      }
-      const firstT = this.resumeAnchorT + (c.dueT - this.activeBaseT)
-      return { candidate: c, firstT, crossingKind: 'strict-future' }
-    }
-    const effSaid = this.effectiveSaidAt(this.nowT)
-    if (c.target <= effSaid) {
-      return { candidate: c, firstT: this.nowT, crossingKind: 'already-eligible' }
-    }
-    const firstT = this.wallAnchorT + (c.targetT - this.wallBaseT)
-    return { candidate: c, firstT, crossingKind: 'strict-future' }
+  after(id: string, ms: number): void {
+    const dueT = this.currentActiveT() + oracleExactOf(ms)
+    this.waits.push({ kind: 'wait', id, ticket: this.nextTicket++, dueT })
   }
 
-  allCertificates(): ExactCandidateCertificate[] {
-    return [
-      ...this.waits.map((w) => this.certifyCandidate(w)),
-      ...this.deadlines.map((d) => this.certifyCandidate(d)),
-    ]
+  until(id: string, target: number): void {
+    this.lookAt(this.nowT, this.suspendedT ?? this.nowT)
+    const targetT = oracleExactOf(target)
+    if (targetT <= this.saidT!) {
+      this.waits.push({ kind: 'wait', id, ticket: this.nextTicket++, dueT: this.clearT })
+    } else {
+      this.deadlines.push({ kind: 'deadline', id, ticket: this.nextTicket++, target, targetT })
+    }
+  }
+
+  suspend(): void {
+    if (this.suspendedT !== undefined) return
+    this.suspendedT = this.nowT
+    if (this.deadlines.length > 0) this.lookAt(this.nowT, this.nowT)
+  }
+
+  resume(): void {
+    if (this.suspendedT === undefined) return
+    this.activeBaseT = this.activeAtT(this.suspendedT)
+    this.resumeAnchorT = this.nowT
+    this.suspendedT = undefined
+    if (this.deadlines.length > 0) this.lookAt(this.nowT, this.nowT)
+  }
+
+  setWall(wall: number): void {
+    this.wallBaseT = oracleExactOf(wall)
+    this.wallAnchorT = this.nowT
+  }
+
+  advanceEndpoint(ms: number): bigint {
+    return this.nowT + oracleExactOf(ms)
+  }
+
+  private certify(c: ExactCandidate): Certificate<ExactCandidate> {
+    if (c.kind === 'wait') {
+      if (this.activeAtT(this.nowT) >= c.dueT) return { candidate: c, firstT: this.nowT, crossingKind: 'already-eligible' }
+      return { candidate: c, firstT: this.resumeAnchorT + (c.dueT - this.activeBaseT), crossingKind: 'strict-future' }
+    }
+    if (c.target <= this.effectiveSaidAt(this.nowT)) return { candidate: c, firstT: this.nowT, crossingKind: 'already-eligible' }
+    return { candidate: c, firstT: this.wallAnchorT + (c.targetT - this.wallBaseT), crossingKind: 'strict-future' }
+  }
+
+  allCertificates(): Certificate<ExactCandidate>[] {
+    return [...this.waits.map((w) => this.certify(w)), ...this.deadlines.map((d) => this.certify(d))]
+  }
+
+  assertStrictFuturePredecessor(cert: Certificate, minT: bigint, ctx: (detail: string) => string): void {
+    const c = cert.candidate as ExactCandidate
+    if (c.kind === 'wait') {
+      expect(
+        this.activeAtT(minT - 1n) < c.dueT,
+        ctx('strict-future exact duration predecessor at minT-1 must be < dueT'),
+      ).toBe(true)
+      expect(
+        this.activeAtT(minT) >= c.dueT,
+        ctx('selected exact duration crossing must satisfy activeAtT(minT) >= dueT'),
+      ).toBe(true)
+      return
+    }
+    const prevWall = this.wallAtT(minT - 1n)
+    const atWall = this.wallAtT(minT)
+    expect(
+      prevWall,
+      ctx(`strict-future wall predecessor at minT-1 (${oracleHex(prevWall)}) must be < target ${oracleHex(c.target)}`),
+    ).toBeLessThan(c.target)
+    expect(
+      atWall,
+      ctx(`selected wall crossing (${oracleHex(atWall)}) must be >= target ${oracleHex(c.target)}`),
+    ).toBeGreaterThanOrEqual(c.target)
   }
 
   pickArbitrationWinnerAt(minT: bigint): ExactWait {
-    if (this.deadlines.length > 0) {
-      this.lookAt(minT, minT)
-    }
+    if (this.deadlines.length > 0) this.lookAt(minT, minT)
     const at = this.activeAtT(minT)
     const eligible = this.waits.filter((w) => w.dueT <= at)
     eligible.sort((a, b) => (a.dueT !== b.dueT ? (a.dueT < b.dueT ? -1 : 1) : a.ticket - b.ticket))
@@ -363,207 +469,14 @@ class ExactOracle {
   }
 }
 
-// ─── History Executor & Independent Certificate Verifier ──────────────────────────────────────────────────────────────
+// ─── Unified History Executor & Independent Certificate Verifier ──────────────────────────────────────────────────────
 
-const runNumberHistory = async (harness: CorpusHarness, history: CorpusHistory): Promise<void> => {
+const runOnce = async (harness: CorpusHarness, history: CorpusHistory): Promise<void> => {
   const initialWall = history.initialWall ?? 0
   const t = harness.createTestClock({ wall: initialWall })
-  const oracle = new NumberOracle(initialWall, harness.supportsWall)
-  const fired: FiredEvent[] = []
-
-  const recordFire = (id: string): void => {
-    fired.push({
-      id,
-      elapsed: t.elapsed(),
-      active: t.clock.monotonic(),
-      wall: harness.supportsWall ? t.clock.now() : undefined,
-    })
-  }
-
-  try {
-    for (let i = 0; i < history.ops.length; i++) {
-      const op = history.ops[i]!
-      switch (op.kind) {
-        case 'after': {
-          const due = oracle.currentActive() + op.ms
-          oracle.waits.push({ kind: 'wait', id: op.id, ticket: oracle.nextTicket++, due })
-          t.clock.after(op.ms, () => recordFire(op.id))
-          break
-        }
-        case 'until': {
-          if (!harness.supportsWall) throw new Error(failContext(history, 'number', i, 'until() requires a deadline-capable harness'))
-          const raw = oracle.currentRaw()
-          oracle.lookAt(oracle.nowT, raw)
-          if (op.target <= oracle.said!) {
-            oracle.waits.push({ kind: 'wait', id: op.id, ticket: oracle.nextTicket++, due: oracle.clear })
-          } else {
-            oracle.deadlines.push({
-              kind: 'deadline',
-              id: op.id,
-              ticket: oracle.nextTicket++,
-              target: op.target,
-              targetT: oracleExactOf(op.target),
-            })
-          }
-          ;(t as DeadlineTestClock).clock.until(op.target, () => recordFire(op.id))
-          break
-        }
-        case 'suspend': {
-          if (oracle.suspendedRaw === undefined) {
-            const raw = oracle.rawAtT(oracle.nowT)
-            oracle.suspendedRaw = raw
-            if (harness.supportsWall && oracle.deadlines.length > 0) {
-              oracle.lookAt(oracle.nowT, raw)
-            }
-          }
-          t.suspend()
-          break
-        }
-        case 'resume': {
-          if (oracle.suspendedRaw !== undefined) {
-            const raw = oracle.rawAtT(oracle.nowT)
-            if (raw !== oracle.suspendedRaw) {
-              oracle.activeBase = oracle.activeAtRaw(oracle.suspendedRaw)
-              oracle.resumeAnchor = raw
-            }
-            oracle.suspendedRaw = undefined
-            if (harness.supportsWall && oracle.deadlines.length > 0) {
-              oracle.lookAt(oracle.nowT, raw)
-            }
-          }
-          t.resume()
-          break
-        }
-        case 'setWall': {
-          oracle.wallBaseT = oracleExactOf(op.wall)
-          oracle.wallAnchorT = oracle.nowT
-          t.setWall(op.wall)
-          break
-        }
-        case 'advance': {
-          const beforeLen = fired.length
-          const endT = oracle.advanceEndpoint(op.ms)
-          // Advance oracle event-by-event across all candidates reaching eligibility at or before `endT`.
-          const expectedFiredIds: string[] = []
-          if (oracle.suspendedRaw === undefined) {
-            while (true) {
-              const certs = oracle.allCertificates()
-              if (certs.length === 0) break
-              let minT = certs[0]!.firstT
-              for (const c of certs) if (c.firstT < minT) minT = c.firstT
-              if (minT > endT) break
-              oracle.nowT = minT
-              const winner = oracle.pickArbitrationWinnerAt(minT)
-              oracle.removeById(winner.id)
-              expectedFiredIds.push(winner.id)
-            }
-          }
-          oracle.nowT = endT
-          await t.advance(op.ms)
-
-          const actualIds = fired.slice(beforeLen).map((e) => e.id)
-          expect(actualIds, failContext(history, 'number', i, 'advance() callback sequence mismatch')).toEqual(expectedFiredIds)
-          expect(t.elapsed(), failContext(history, 'number', i, `post-advance elapsed mismatch (expected ${oracleHex(oracle.rawAtT(oracle.nowT))}, got ${oracleHex(t.elapsed())})`)).toBe(oracle.rawAtT(oracle.nowT))
-          expect(t.clock.monotonic(), failContext(history, 'number', i, `post-advance monotonic mismatch (expected ${oracleHex(oracle.currentActive())}, got ${oracleHex(t.clock.monotonic())})`)).toBe(oracle.currentActive())
-          expect(t.waiting(), failContext(history, 'number', i, 'post-advance waiting() count mismatch')).toBe(oracle.waits.length + oracle.deadlines.length)
-          break
-        }
-        case 'next': {
-          const beforeNowT = oracle.nowT
-          const beforeElapsed = oracle.rawAtT(beforeNowT)
-          const beforeLen = fired.length
-          const certs = oracle.suspendedRaw !== undefined ? [] : oracle.allCertificates()
-
-          if (certs.length === 0) {
-            const stepped = await t.next()
-            expect(stepped, failContext(history, 'number', i, 'expected next() to return false with no eligible/pending work')).toBe(false)
-            expect(t.elapsed(), failContext(history, 'number', i, 'idle next() must not advance elapsed()')).toBe(beforeElapsed)
-            break
-          }
-
-          let minT = certs[0]!.firstT
-          for (const c of certs) if (c.firstT < minT) minT = c.firstT
-
-          const stepped = await t.next()
-          expect(stepped, failContext(history, 'number', i, 'expected next() to dispatch a pending candidate')).toBe(true)
-          expect(fired.length, failContext(history, 'number', i, 'expected exactly one callback during next()')).toBe(beforeLen + 1)
-
-          const ev = fired[beforeLen]!
-          const selectedCert = certs.find((c) => c.candidate.id === ev.id)
-          expect(selectedCert, failContext(history, 'number', i, `fired unknown/non-pending id ${JSON.stringify(ev.id)}`)).toBeDefined()
-
-          // Certificate 1 (Minimum crossing): no still-pending candidate may have a strictly earlier eligible coordinate.
-          expect(
-            selectedCert!.firstT,
-            failContext(
-              history,
-              'number',
-              i,
-              `competing-candidate certificate failed: selected ${ev.id} at firstT=${selectedCert!.firstT}, but minimum pending firstT=${minT}`,
-            ),
-          ).toBe(minT)
-
-          const expectedElapsed = oracle.rawAtT(minT)
-          const expectedActive = oracle.activeAtRaw(expectedElapsed)
-          expect(ev.elapsed, failContext(history, 'number', i, `elapsed at crossing mismatch: expected ${oracleHex(expectedElapsed)}, got ${oracleHex(ev.elapsed)}`)).toBe(expectedElapsed)
-          expect(ev.active, failContext(history, 'number', i, `active monotonic at crossing mismatch: expected ${oracleHex(expectedActive)}, got ${oracleHex(ev.active)}`)).toBe(expectedActive)
-
-          // Certificate 2 (Strict-future vs lower-bound crossing distinction):
-          if (selectedCert!.crossingKind === 'strict-future') {
-            expect(minT > beforeNowT, failContext(history, 'number', i, 'strict-future crossing must advance strictly past beforeNowT')).toBe(true)
-            if (selectedCert!.candidate.kind === 'wait') {
-              const prevRaw = oraclePrevFinite(expectedElapsed)
-              expect(
-                oracle.activeAtRaw(prevRaw),
-                failContext(history, 'number', i, `strict-future duration predecessor ${oracleHex(prevRaw)} must be ineligible (< due ${oracleHex(selectedCert!.candidate.due)})`),
-              ).toBeLessThan(selectedCert!.candidate.due)
-              expect(
-                expectedActive,
-                failContext(history, 'number', i, 'selected duration crossing must satisfy active >= due'),
-              ).toBeGreaterThanOrEqual(selectedCert!.candidate.due)
-            } else {
-              const prevWall = oracle.wallAtT(minT - 1n)
-              const atWall = oracle.wallAtT(minT)
-              expect(
-                prevWall,
-                failContext(history, 'number', i, `strict-future wall predecessor at minT-1 (${oracleHex(prevWall)}) must be < target ${oracleHex(selectedCert!.candidate.target)}`),
-              ).toBeLessThan(selectedCert!.candidate.target)
-              expect(
-                atWall,
-                failContext(history, 'number', i, `selected wall crossing (${oracleHex(atWall)}) must be >= target ${oracleHex(selectedCert!.candidate.target)}`),
-              ).toBeGreaterThanOrEqual(selectedCert!.candidate.target)
-            }
-          } else {
-            // Already-eligible lower bound: time must NOT move and predecessor ineligibility does NOT apply.
-            expect(minT, failContext(history, 'number', i, 'already-eligible lower bound must stay at beforeNowT')).toBe(beforeNowT)
-            expect(ev.elapsed, failContext(history, 'number', i, 'already-eligible lower bound must keep elapsed unchanged')).toBe(beforeElapsed)
-          }
-
-          // Certificate 3 (Separate equal-time arbitration check):
-          oracle.nowT = minT
-          const arbitrationWinner = oracle.pickArbitrationWinnerAt(minT)
-          const tiedCount = certs.filter((c) => c.firstT === minT).length
-          if (op.checkTieArbitration || tiedCount > 1) {
-            expect(
-              ev.id,
-              failContext(history, 'number', i, `equal-time arbitration mismatch among ${tiedCount} candidates tied at minT=${minT}: expected ${arbitrationWinner.id}, got ${ev.id}`),
-            ).toBe(arbitrationWinner.id)
-          }
-          oracle.removeById(ev.id)
-          expect(t.waiting(), failContext(history, 'number', i, 'post-next waiting() count mismatch')).toBe(oracle.waits.length + oracle.deadlines.length)
-          break
-        }
-      }
-    }
-  } finally {
-    t.close()
-  }
-}
-
-const runExactHistory = async (harness: CorpusHarness, history: CorpusHistory): Promise<void> => {
-  const initialWall = history.initialWall ?? 0
-  const t = harness.createTestClock({ wall: initialWall }) as DeadlineTestClock
-  const oracle = new ExactOracle(initialWall)
+  const oracle: ProfileOracle = harness.profile === 'exact'
+    ? new ExactOracle(initialWall)
+    : new NumberOracle(initialWall, harness.supportsWall)
   const fired: FiredEvent[] = []
 
   const recordFire = (id: string): void => {
@@ -578,64 +491,34 @@ const runExactHistory = async (harness: CorpusHarness, history: CorpusHistory): 
   try {
     for (let i = 0; i < history.ops.length; i++) {
       const op = history.ops[i]!
+      const ctx = (detail: string): string => failContext(history, harness.profile, i, detail)
       switch (op.kind) {
-        case 'after': {
-          const dueT = oracle.currentActiveT() + oracleExactOf(op.ms)
-          oracle.waits.push({ kind: 'wait', id: op.id, ticket: oracle.nextTicket++, dueT })
+        case 'after':
+          oracle.after(op.id, op.ms)
           t.clock.after(op.ms, () => recordFire(op.id))
           break
-        }
-        case 'until': {
-          const rawT = oracle.suspendedT ?? oracle.nowT
-          oracle.lookAt(oracle.nowT, rawT)
-          const targetT = oracleExactOf(op.target)
-          if (targetT <= oracle.saidT!) {
-            oracle.waits.push({ kind: 'wait', id: op.id, ticket: oracle.nextTicket++, dueT: oracle.clearT })
-          } else {
-            oracle.deadlines.push({
-              kind: 'deadline',
-              id: op.id,
-              ticket: oracle.nextTicket++,
-              target: op.target,
-              targetT,
-            })
-          }
-          t.clock.until(op.target, () => recordFire(op.id))
+        case 'until':
+          if (!harness.supportsWall) throw new Error(ctx('until() requires a deadline-capable harness'))
+          oracle.until(op.id, op.target)
+          ;(t as DeadlineTestClock).clock.until(op.target, () => recordFire(op.id))
           break
-        }
-        case 'suspend': {
-          if (oracle.suspendedT === undefined) {
-            oracle.suspendedT = oracle.nowT
-            if (oracle.deadlines.length > 0) {
-              oracle.lookAt(oracle.nowT, oracle.nowT)
-            }
-          }
+        case 'suspend':
+          oracle.suspend()
           t.suspend()
           break
-        }
-        case 'resume': {
-          if (oracle.suspendedT !== undefined) {
-            oracle.activeBaseT = oracle.activeAtT(oracle.suspendedT)
-            oracle.resumeAnchorT = oracle.nowT
-            oracle.suspendedT = undefined
-            if (oracle.deadlines.length > 0) {
-              oracle.lookAt(oracle.nowT, oracle.nowT)
-            }
-          }
+        case 'resume':
+          oracle.resume()
           t.resume()
           break
-        }
-        case 'setWall': {
-          oracle.wallBaseT = oracleExactOf(op.wall)
-          oracle.wallAnchorT = oracle.nowT
+        case 'setWall':
+          oracle.setWall(op.wall)
           t.setWall(op.wall)
           break
-        }
         case 'advance': {
           const beforeLen = fired.length
-          const endT = oracle.nowT + oracleExactOf(op.ms)
-          const expectedFiredIds: string[] = []
-          if (oracle.suspendedT === undefined) {
+          const endT = oracle.advanceEndpoint(op.ms)
+          const expectedEvents: Array<{ readonly id: string; readonly elapsed: number; readonly active: number; readonly wall: number }> = []
+          if (!oracle.isSuspended()) {
             while (true) {
               const certs = oracle.allCertificates()
               if (certs.length === 0) break
@@ -644,30 +527,47 @@ const runExactHistory = async (harness: CorpusHarness, history: CorpusHistory): 
               if (minT > endT) break
               oracle.nowT = minT
               const winner = oracle.pickArbitrationWinnerAt(minT)
+              const wall = oracle.observeWallAt(minT)
+              expectedEvents.push({
+                id: winner.id,
+                elapsed: oracle.elapsedAt(minT),
+                active: oracle.activeAt(minT),
+                wall,
+              })
               oracle.removeById(winner.id)
-              expectedFiredIds.push(winner.id)
             }
           }
           oracle.nowT = endT
           await t.advance(op.ms)
 
-          const actualIds = fired.slice(beforeLen).map((e) => e.id)
-          expect(actualIds, failContext(history, 'exact', i, 'advance() callback sequence mismatch')).toEqual(expectedFiredIds)
-          expect(t.elapsed(), failContext(history, 'exact', i, `post-advance elapsed mismatch (expected ${oracleHex(oracle.elapsedAtT(oracle.nowT))}, got ${oracleHex(t.elapsed())})`)).toBe(oracle.elapsedAtT(oracle.nowT))
-          expect(t.clock.monotonic(), failContext(history, 'exact', i, `post-advance monotonic mismatch (expected ${oracleHex(oracleNearestEvenF64(oracle.currentActiveT()))}, got ${oracleHex(t.clock.monotonic())})`)).toBe(oracleNearestEvenF64(oracle.currentActiveT()))
-          expect(t.waiting(), failContext(history, 'exact', i, 'post-advance waiting() count mismatch')).toBe(oracle.waits.length + oracle.deadlines.length)
+          const actualEvents = fired.slice(beforeLen)
+          expect(actualEvents.map((e) => e.id), ctx('advance() callback sequence mismatch')).toEqual(expectedEvents.map((e) => e.id))
+          for (let j = 0; j < expectedEvents.length; j++) {
+            const act = actualEvents[j]!
+            const exp = expectedEvents[j]!
+            expect(act.elapsed, ctx(`advance() callback #${j} (${exp.id}) elapsed mismatch: expected ${oracleHex(exp.elapsed)}, got ${oracleHex(act.elapsed)}`)).toBe(exp.elapsed)
+            expect(act.active, ctx(`advance() callback #${j} (${exp.id}) active mismatch: expected ${oracleHex(exp.active)}, got ${oracleHex(act.active)}`)).toBe(exp.active)
+            expect(act.wall, ctx(`advance() callback #${j} (${exp.id}) wall mismatch: expected ${oracleHex(exp.wall)}, got ${oracleHex(act.wall)}`)).toBe(exp.wall)
+          }
+          expect(t.elapsed(), ctx(`post-advance elapsed mismatch (expected ${oracleHex(oracle.elapsedAt(oracle.nowT))}, got ${oracleHex(t.elapsed())})`)).toBe(oracle.elapsedAt(oracle.nowT))
+          expect(t.clock.monotonic(), ctx(`post-advance monotonic mismatch (expected ${oracleHex(oracle.currentActive())}, got ${oracleHex(t.clock.monotonic())})`)).toBe(oracle.currentActive())
+          if (!oracle.hasDeadlines()) {
+            const expectedWall = oracle.observeWallAt(oracle.nowT)
+            expect(t.clock.now(), ctx(`post-advance wall mismatch (expected ${oracleHex(expectedWall)}, got ${oracleHex(t.clock.now())})`)).toBe(expectedWall)
+          }
+          expect(t.waiting(), ctx('post-advance waiting() count mismatch')).toBe(oracle.waitingCount())
           break
         }
         case 'next': {
           const beforeNowT = oracle.nowT
-          const beforeElapsed = oracle.elapsedAtT(beforeNowT)
+          const beforeElapsed = oracle.elapsedAt(beforeNowT)
           const beforeLen = fired.length
-          const certs = oracle.suspendedT !== undefined ? [] : oracle.allCertificates()
+          const certs = oracle.isSuspended() ? [] : oracle.allCertificates()
 
           if (certs.length === 0) {
             const stepped = await t.next()
-            expect(stepped, failContext(history, 'exact', i, 'expected next() to return false with no eligible/pending work')).toBe(false)
-            expect(t.elapsed(), failContext(history, 'exact', i, 'idle next() must not advance elapsed()')).toBe(beforeElapsed)
+            expect(stepped, ctx('expected next() to return false with no eligible/pending work')).toBe(false)
+            expect(t.elapsed(), ctx('idle next() must not advance elapsed()')).toBe(beforeElapsed)
             break
           }
 
@@ -675,65 +575,48 @@ const runExactHistory = async (harness: CorpusHarness, history: CorpusHistory): 
           for (const c of certs) if (c.firstT < minT) minT = c.firstT
 
           const stepped = await t.next()
-          expect(stepped, failContext(history, 'exact', i, 'expected next() to dispatch a pending candidate')).toBe(true)
-          expect(fired.length, failContext(history, 'exact', i, 'expected exactly one callback during next()')).toBe(beforeLen + 1)
+          expect(stepped, ctx('expected next() to dispatch a pending candidate')).toBe(true)
+          expect(fired.length, ctx('expected exactly one callback during next()')).toBe(beforeLen + 1)
 
           const ev = fired[beforeLen]!
           const selectedCert = certs.find((c) => c.candidate.id === ev.id)
-          expect(selectedCert, failContext(history, 'exact', i, `fired unknown/non-pending id ${JSON.stringify(ev.id)}`)).toBeDefined()
+          expect(selectedCert, ctx(`fired unknown/non-pending id ${JSON.stringify(ev.id)}`)).toBeDefined()
 
-          // Certificate 1 (Minimum crossing):
+          // Certificate 1 (Minimum crossing): no still-pending candidate may have a strictly earlier eligible coordinate.
           expect(
             selectedCert!.firstT,
-            failContext(history, 'exact', i, `competing-candidate certificate failed: selected ${ev.id} at firstT=${selectedCert!.firstT}, minimum pending firstT=${minT}`),
+            ctx(`competing-candidate certificate failed: selected ${ev.id} at firstT=${selectedCert!.firstT}, minimum pending firstT=${minT}`),
           ).toBe(minT)
 
-          const expectedElapsed = oracle.elapsedAtT(minT)
-          const expectedActive = oracleNearestEvenF64(oracle.activeAtT(minT))
-          expect(ev.elapsed, failContext(history, 'exact', i, `elapsed at crossing mismatch: expected ${oracleHex(expectedElapsed)}, got ${oracleHex(ev.elapsed)}`)).toBe(expectedElapsed)
-          expect(ev.active, failContext(history, 'exact', i, `active monotonic at crossing mismatch: expected ${oracleHex(expectedActive)}, got ${oracleHex(ev.active)}`)).toBe(expectedActive)
+          const expectedElapsed = oracle.elapsedAt(minT)
+          const expectedActive = oracle.activeAt(minT)
+          expect(ev.elapsed, ctx(`elapsed at crossing mismatch: expected ${oracleHex(expectedElapsed)}, got ${oracleHex(ev.elapsed)}`)).toBe(expectedElapsed)
+          expect(ev.active, ctx(`active monotonic at crossing mismatch: expected ${oracleHex(expectedActive)}, got ${oracleHex(ev.active)}`)).toBe(expectedActive)
 
           // Certificate 2 (Strict-future vs lower-bound crossing distinction):
           if (selectedCert!.crossingKind === 'strict-future') {
-            expect(minT > beforeNowT, failContext(history, 'exact', i, 'strict-future crossing must advance strictly past beforeNowT')).toBe(true)
-            if (selectedCert!.candidate.kind === 'wait') {
-              expect(
-                oracle.activeAtT(minT - 1n) < selectedCert!.candidate.dueT,
-                failContext(history, 'exact', i, 'strict-future exact duration predecessor at minT-1 must be < dueT'),
-              ).toBe(true)
-              expect(
-                oracle.activeAtT(minT) >= selectedCert!.candidate.dueT,
-                failContext(history, 'exact', i, 'selected exact duration crossing must satisfy activeAtT(minT) >= dueT'),
-              ).toBe(true)
-            } else {
-              const prevWall = oracle.wallAtT(minT - 1n)
-              const atWall = oracle.wallAtT(minT)
-              expect(
-                prevWall,
-                failContext(history, 'exact', i, `strict-future wall predecessor at minT-1 (${oracleHex(prevWall)}) must be < target ${oracleHex(selectedCert!.candidate.target)}`),
-              ).toBeLessThan(selectedCert!.candidate.target)
-              expect(
-                atWall,
-                failContext(history, 'exact', i, `selected wall crossing (${oracleHex(atWall)}) must be >= target ${oracleHex(selectedCert!.candidate.target)}`),
-              ).toBeGreaterThanOrEqual(selectedCert!.candidate.target)
-            }
+            expect(minT > beforeNowT, ctx('strict-future crossing must advance strictly past beforeNowT')).toBe(true)
+            oracle.assertStrictFuturePredecessor(selectedCert!, minT, ctx)
           } else {
-            expect(minT, failContext(history, 'exact', i, 'already-eligible lower bound must stay at beforeNowT')).toBe(beforeNowT)
-            expect(ev.elapsed, failContext(history, 'exact', i, 'already-eligible lower bound must keep elapsed unchanged')).toBe(beforeElapsed)
+            expect(minT, ctx('already-eligible lower bound must stay at beforeNowT')).toBe(beforeNowT)
+            expect(ev.elapsed, ctx('already-eligible lower bound must keep elapsed unchanged')).toBe(beforeElapsed)
           }
 
-          // Certificate 3 (Separate equal-time arbitration check):
+          // Certificate 3 (Separate equal-time arbitration & wall observation):
           oracle.nowT = minT
           const arbitrationWinner = oracle.pickArbitrationWinnerAt(minT)
+          const expectedWall = oracle.observeWallAt(minT)
+          expect(ev.wall, ctx(`wall at crossing mismatch: expected ${oracleHex(expectedWall)}, got ${oracleHex(ev.wall)}`)).toBe(expectedWall)
+
           const tiedCount = certs.filter((c) => c.firstT === minT).length
           if (op.checkTieArbitration || tiedCount > 1) {
             expect(
               ev.id,
-              failContext(history, 'exact', i, `equal-time arbitration mismatch among ${tiedCount} candidates tied at minT=${minT}: expected ${arbitrationWinner.id}, got ${ev.id}`),
+              ctx(`equal-time arbitration mismatch among ${tiedCount} candidates tied at minT=${minT}: expected ${arbitrationWinner.id}, got ${ev.id}`),
             ).toBe(arbitrationWinner.id)
           }
           oracle.removeById(ev.id)
-          expect(t.waiting(), failContext(history, 'exact', i, 'post-next waiting() count mismatch')).toBe(oracle.waits.length + oracle.deadlines.length)
+          expect(t.waiting(), ctx('post-next waiting() count mismatch')).toBe(oracle.waitingCount())
           break
         }
       }
@@ -742,9 +625,6 @@ const runExactHistory = async (harness: CorpusHarness, history: CorpusHistory): 
     t.close()
   }
 }
-
-const runOnce = (harness: CorpusHarness, history: CorpusHistory): Promise<void> =>
-  harness.profile === 'exact' ? runExactHistory(harness, history) : runNumberHistory(harness, history)
 
 const reproducesFailure = async (harness: CorpusHarness, history: CorpusHistory): Promise<boolean> => {
   try {
@@ -758,7 +638,6 @@ const reproducesFailure = async (harness: CorpusHarness, history: CorpusHistory)
 /** Shrinks a failing history via prefix truncation and greedy op-pruning so failures report a replayable minimized trace. */
 const minimizeFailingHistory = async (harness: CorpusHarness, history: CorpusHistory): Promise<CorpusHistory> => {
   let ops = [...history.ops]
-  // 1. Binary search for shortest failing prefix.
   let lo = 1
   let hi = ops.length
   while (lo < hi) {
@@ -767,7 +646,6 @@ const minimizeFailingHistory = async (harness: CorpusHarness, history: CorpusHis
     else lo = mid + 1
   }
   ops = ops.slice(0, lo)
-  // 2. Greedy backward removal of non-essential ops (bounded to one pass so failure reporting stays fast).
   for (let i = ops.length - 2; i >= 0; i--) {
     const candidate = [...ops.slice(0, i), ...ops.slice(i + 1)]
     if (await reproducesFailure(harness, { ...history, ops: candidate })) {
@@ -820,7 +698,6 @@ const generateSeededDurationHistory = (seed: number): CorpusHistory => {
     ops.push({ kind: 'after', id: `w${++id}`, ms: pick(rng, deltas) })
     ops.push({ kind: 'after', id: `w${++id}`, ms: pick(rng, deltas) })
     ops.push({ kind: 'next' })
-    // Continue beyond crossing before the next suspend cycle.
     ops.push({ kind: 'advance', ms: pick(rng, deltas) })
   }
   ops.push({ kind: 'next' })
@@ -873,11 +750,11 @@ export const DURATION_CORPUS: readonly CorpusHistory[] = [
       { kind: 'advance', ms: 0.1 },
       { kind: 'suspend' },
       { kind: 'advance', ms: 0.3 },
+      { kind: 'next' }, // suspended next() -> false, must not move elapsed
       { kind: 'resume' },
       { kind: 'after', id: 'w1', ms: 0.2 },
       { kind: 'after', id: 'w2', ms: 0.5 },
-      { kind: 'next' }, // w1 crosses strictly in future
-      // Continuation beyond w1 crossing + second suspend + zero-span third suspend
+      { kind: 'next' },
       { kind: 'advance', ms: 0.15 },
       { kind: 'suspend' },
       { kind: 'advance', ms: 0.7 },
@@ -885,8 +762,9 @@ export const DURATION_CORPUS: readonly CorpusHistory[] = [
       { kind: 'after', id: 'w3', ms: 0.1 },
       { kind: 'suspend' },
       { kind: 'resume' }, // zero-span suspend identity
-      { kind: 'next' }, // w3 vs w2 competing durations
-      { kind: 'next' }, // remaining wait
+      { kind: 'next' },
+      { kind: 'next' },
+      { kind: 'next' }, // idle next() -> false after all waits drain
       { kind: 'advance', ms: 0.2 },
     ],
   },
@@ -900,12 +778,12 @@ export const DURATION_CORPUS: readonly CorpusHistory[] = [
       { kind: 'resume' },
       { kind: 'after', id: 'sub1', ms: Number.MIN_VALUE },
       { kind: 'after', id: 'normBoundary', ms: 2 ** -1022 },
-      { kind: 'next' }, // sub1 strict-future subnormal crossing
+      { kind: 'next' },
       { kind: 'suspend' },
       { kind: 'advance', ms: 2 ** -1023 },
       { kind: 'resume' },
-      { kind: 'next' }, // crosses subnormal -> normal boundary (2^-1022)
-      { kind: 'advance', ms: 2 ** -1022 }, // continuation in normal domain
+      { kind: 'next' },
+      { kind: 'advance', ms: 2 ** -1022 },
     ],
   },
   {
@@ -925,7 +803,7 @@ export const DURATION_CORPUS: readonly CorpusHistory[] = [
       { kind: 'resume' },
       { kind: 'after', id: 'e3', ms: 1 },
       { kind: 'after', id: 'e4', ms: 3 },
-      { kind: 'next' }, // crosses 2^53 exponent transition
+      { kind: 'next' },
       { kind: 'next' },
       { kind: 'advance', ms: 2 },
     ],
@@ -935,7 +813,7 @@ export const DURATION_CORPUS: readonly CorpusHistory[] = [
     regime: 'coarse-origin',
     ops: [
       { kind: 'advance', ms: 2 ** 53 },
-      // On Number profiles `2^53 + 0.25 === 2^53` (already-eligible lower bound); on Exact profile strict future!
+      // On Number profiles `2^53 + 0.25 === 2^53` (already-eligible lower bound); on Exact profile strict future.
       { kind: 'after', id: 'subUlp', ms: 0.25 },
       { kind: 'after', id: 'twoMs', ms: 2 },
       { kind: 'next' },
@@ -943,10 +821,10 @@ export const DURATION_CORPUS: readonly CorpusHistory[] = [
       { kind: 'advance', ms: 4 },
       { kind: 'resume' },
       { kind: 'suspend' },
-      { kind: 'advance', ms: 1 }, // sub-ULP suspend span at 2^53 + 4
+      { kind: 'advance', ms: 1 },
       { kind: 'resume' },
-      { kind: 'next' }, // twoMs crossing
-      { kind: 'advance', ms: 1 }, // continuation: two 1ms advances accumulate exact 2ms
+      { kind: 'next' },
+      { kind: 'advance', ms: 1 },
       { kind: 'advance', ms: 1 },
     ],
   },
@@ -983,19 +861,17 @@ export const COMPETING_WALL_DURATION_CORPUS: readonly CorpusHistory[] = [
       { kind: 'advance', ms: 0.3 },
       { kind: 'resume' },
       { kind: 'advance', ms: 0.2 },
-      // Wall is now ~1000.5, active monotonic is 0.2.
       { kind: 'after', id: 'wLate', ms: 0.6 },
       { kind: 'after', id: 'wMid', ms: 0.4 },
       { kind: 'until', id: 'dFirst', target: 1_000.85 },
       { kind: 'until', id: 'dThird', target: 1_001.0 },
-      { kind: 'next' }, // dFirst wins (strict future)
-      { kind: 'next' }, // wMid wins (strict future)
-      // Suspend mid-race: wall advances past dThird while duration pauses!
+      { kind: 'next' },
+      { kind: 'next' },
       { kind: 'suspend' },
       { kind: 'advance', ms: 0.25 },
       { kind: 'resume' },
-      { kind: 'next' }, // dThird promoted on resume -> already-eligible lower bound!
-      { kind: 'next' }, // wLate strict-future crossing after continuation
+      { kind: 'next' }, // dThird promoted on resume -> already-eligible lower bound
+      { kind: 'next' },
       { kind: 'advance', ms: 0.2 },
     ],
   },
@@ -1007,8 +883,8 @@ export const COMPETING_WALL_DURATION_CORPUS: readonly CorpusHistory[] = [
       { kind: 'advance', ms: Number.MIN_VALUE },
       { kind: 'after', id: 'wSub', ms: Number.MIN_VALUE * 2 },
       { kind: 'until', id: 'dSub', target: Number.MIN_VALUE * 2 },
-      { kind: 'next' }, // dSub at 2*MIN_VALUE beats wSub at 3*MIN_VALUE
-      { kind: 'next' }, // wSub at 3*MIN_VALUE
+      { kind: 'next' },
+      { kind: 'next' },
       { kind: 'advance', ms: 1 - Number.EPSILON },
       { kind: 'suspend' },
       { kind: 'advance', ms: Number.EPSILON },
@@ -1029,13 +905,13 @@ export const COMPETING_WALL_DURATION_CORPUS: readonly CorpusHistory[] = [
       { kind: 'setWall', wall: 1_000 },
       { kind: 'after', id: 'wCoarse', ms: 2 },
       { kind: 'until', id: 'dHalf', target: 1_001.5 },
-      { kind: 'until', id: 'dPast', target: 999.5 }, // already eligible lower bound!
-      { kind: 'next' }, // dPast fires immediately without moving time
-      { kind: 'next' }, // dHalf beats wCoarse
+      { kind: 'until', id: 'dPast', target: 999.5 },
+      { kind: 'next' },
+      { kind: 'next' },
       { kind: 'suspend' },
       { kind: 'advance', ms: 4 },
       { kind: 'resume' },
-      { kind: 'next' }, // wCoarse fires after suspend continuation
+      { kind: 'next' },
       { kind: 'advance', ms: 2 },
     ],
   },
@@ -1044,17 +920,14 @@ export const COMPETING_WALL_DURATION_CORPUS: readonly CorpusHistory[] = [
     regime: 'ordinary-fractional',
     initialWall: 500,
     ops: [
-      // Case 1: duration registered first, then wall deadline at the exact same crossing coordinate.
       { kind: 'after', id: 'waitFirst', ms: 1.5 },
       { kind: 'until', id: 'deadlineSecond', target: 501.5 },
       { kind: 'next', checkTieArbitration: true },
       { kind: 'next', checkTieArbitration: true },
-      // Case 2: wall deadline registered first, then duration at the exact same crossing coordinate.
       { kind: 'until', id: 'deadlineFirst', target: 503.5 },
       { kind: 'after', id: 'waitSecond', ms: 2 },
       { kind: 'next', checkTieArbitration: true },
       { kind: 'next', checkTieArbitration: true },
-      // Case 3: two waits tying at the same exact due after a suspend.
       { kind: 'suspend' },
       { kind: 'advance', ms: 0.25 },
       { kind: 'resume' },
@@ -1101,19 +974,35 @@ export const defineNumericalCorpus = (harness: CorpusHarness): void => {
       })
     }
 
-    it('records bit-exact hex inputs, seed, and a replayable minimized trace when a driver violates a crossing certificate', async () => {
-      // Fault-injected wrapper that biases elapsed() upward by 1 ULP on a single history to prove the certificate
-      // and minimizer are non-vacuous.
+    it('records bit-exact hex inputs, seed, and a replayable minimized trace when a driver violates a next() crossing certificate', async () => {
+      // Fault-injected proxy biasing elapsed() ONLY during `next()` dispatch so preceding ops succeed and the failure
+      // specifically exercises the crossing certificate + multi-op greedy trace minimizer.
       const faultyHarness: CorpusHarness = {
         ...harness,
         createTestClock: (options) => {
           const inner = harness.createTestClock(options)
+          let insideNext = false
           return {
-            ...inner,
+            clock: inner.clock,
             elapsed: () => {
               const raw = inner.elapsed()
-              return raw > 0 ? raw + Number.EPSILON * Math.max(1, raw) : raw
+              return insideNext && raw > 0 ? raw + Number.EPSILON * Math.max(1, raw) : raw
             },
+            waiting: () => inner.waiting(),
+            suspend: () => inner.suspend(),
+            resume: () => inner.resume(),
+            close: () => inner.close(),
+            advance: (ms: number) => inner.advance(ms),
+            next: async () => {
+              insideNext = true
+              try {
+                return await inner.next()
+              } finally {
+                insideNext = false
+              }
+            },
+            drain: () => inner.drain(),
+            setWall: (wall: number | Date) => inner.setWall(wall),
           }
         },
       }
@@ -1125,12 +1014,15 @@ export const defineNumericalCorpus = (harness: CorpusHarness): void => {
         caught = error instanceof Error ? error : new Error(String(error))
       }
       expect(caught).toBeDefined()
+      expect(caught!.message).toContain('elapsed at crossing mismatch')
       expect(caught!.message).toContain('seed=101')
       expect(caught!.message).toMatch(/0x[0-9a-f]{16}/)
-      expect(caught!.message).toMatch(/Minimized replayable trace \(\d+\/\d+ ops\):/)
       const match = caught!.message.match(/Minimized replayable trace \((\d+)\/(\d+) ops\):/)
       expect(match).not.toBeNull()
-      expect(Number(match![1])).toBeLessThan(Number(match![2]))
+      const minLen = Number(match![1])
+      const origLen = Number(match![2])
+      expect(minLen).toBeGreaterThanOrEqual(2)
+      expect(minLen).toBeLessThan(origLen)
     })
   })
 }

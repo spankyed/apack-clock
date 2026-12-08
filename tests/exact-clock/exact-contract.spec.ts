@@ -467,9 +467,10 @@ describe('@apackdev/clock/exact-clock — equal-authority differential histories
       return ((t ^ (t >>> 14)) >>> 0) / 4294967296
     }
 
-    const monoStepPool = [0, 0.25, 0.5, 1, 2.5, 8]
-    const delayPool = [0, 0.25, 0.5, 1.5, 3, 5]
-    const wallShiftPool = [-1, 0, 0.5, 1, 3]
+    const originPool = [0, Number.MIN_VALUE, 2 ** -1022, 0.1, 1 - Number.EPSILON, 2 ** 53]
+    const monoStepPool = [0, Number.MIN_VALUE, Number.EPSILON, 0.1, 0.25, 0.3, 1, 2.5]
+    const delayPool = [0, Number.MIN_VALUE, 0.1, 0.25, 0.3, 1.5, 3]
+    const wallShiftPool = [-1, 0, 0.1, 0.5, 1, 3]
 
     for (let seed = 1; seed <= 16; seed++) {
       const rng = { s: seed * 9_973 }
@@ -479,8 +480,13 @@ describe('@apackdev/clock/exact-clock — equal-authority differential histories
       const exactLog: string[] = []
       const traceOps: string[] = []
 
-      let curMono = 0
+      let curMono = originPool[(seed - 1) % originPool.length]!
       let curWall = 1_000
+      if (curMono > 0) {
+        traceOps.push(`set(mono=${oracleHex(curMono)}, wall=${oracleHex(curWall)})`)
+        numSide.set(curMono, curWall)
+        exactSide.set(curMono, curWall)
+      }
       let id = 0
 
       try {
