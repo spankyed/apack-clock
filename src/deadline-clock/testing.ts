@@ -5,14 +5,12 @@
 // isolation, `suspend`/`resume`, and deadlines held to the time of day) with O(1) direct jumps to the exact first
 // representable instant at which the next wait or deadline becomes eligible.
 //
-// Monotonic time (`floor_f64(nowT)`) and wall time (`min(floor_f64(wallBase + (nowT - wallAnchorT)), MAX)`) are
-// downward-rounded projections of one exact `BigInt` progression coordinate `nowT` in `2^-1074` ms units (accumulating
-// exact binary64 inputs without additional summation rounding; monotonic maps `[-MAX, MAX]` to exact `floor_f64`,
-// `(MAX, 2^1024)` to `MAX`, `>= 2^1024` to `+Infinity`, and `< -MAX` to `-Infinity`; finite positive wall sums saturate
-// at `MAX` so finite deadlines remain reachable, while explicit non-finite `setWall()` readings pass through). There is
-// no coordinate rebasing during internal dispatch, `drain()`, `next()`, or `setWall()`, so side-effect-free work never
-// perturbs future trajectories and `advance()`, `drain()`, and repeated `next()` follow the exact same timeline under
-// controlled observations.
+// Monotonic time (`floor_f64(nowT)`) and wall time (`floor_f64(wallBase + (nowT - wallAnchorT))`) are downward-rounded
+// projections of one exact `BigInt` progression coordinate `nowT` in `2^-1074` ms units (accumulating exact binary64
+// inputs without additional summation rounding; projection maps `[-MAX, MAX]` to exact `floor_f64`, `(MAX, 2^1024)` to
+// `MAX`, `>= 2^1024` to `+Infinity`, and `< -MAX` to `-Infinity`). There is no coordinate rebasing during internal
+// dispatch, `drain()`, `next()`, or `setWall()`, so side-effect-free work never perturbs future trajectories and
+// `advance()`, `drain()`, and repeated `next()` follow the exact same timeline under controlled observations.
 import { ClockController, clockInternals, type Clock } from './clock.ts'
 
 export interface TestClockOptions {
@@ -155,7 +153,7 @@ export class TestClock {
     let stepLimitT: bigint | undefined
     const monoAtT = (t: bigint): number => exactToFloat(t, false)
     const wallAtT = (t: bigint): number =>
-      wallBaseT === undefined ? wallBase : Math.min(exactToFloat(wallBaseT + (t - wallAnchorT), false), Number.MAX_VALUE)
+      wallBaseT === undefined ? wallBase : exactToFloat(wallBaseT + (t - wallAnchorT), false)
 
     let armed: (() => void) | undefined
     let pendingTurn: (() => void) | undefined
@@ -223,8 +221,8 @@ export class TestClock {
      * Exact closed form because `exactToFloat(n, false) >= d` iff `n >= floatToExact(d)` for every finite float64 `d`.
      */
     const reachT = (deadline: number | undefined): bigint | undefined => {
-      if (deadline === undefined || wallBaseT === undefined) return undefined
-      return maxT(wallAnchorT + (floatToExact(deadline) - wallBaseT), nowT)
+      if (deadline === undefined || !Number.isFinite(wallAtT(nowT))) return undefined
+      return maxT(wallAnchorT + (floatToExact(deadline) - wallBaseT!), nowT)
     }
 
     /** Exact least time `t >= nowT` at which the next wait or deadline becomes eligible, or `undefined` when unreachable. */

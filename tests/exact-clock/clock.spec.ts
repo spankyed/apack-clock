@@ -1203,21 +1203,21 @@ describe('setting the time of day', () => {
     expect([monoReads, wallReads]).toEqual([1, 1])
     expect(at.set).toEqual([100])
 
-    // Head-changing until() that arms reads wall() once (and monotonic() once for armedAt).
+    // Head-changing until() that disarms an existing timer re-reads fresh monotonic() and wall() after external cancellation.
     monoReads = 0; wallReads = 0
     clock.until(1_000_050, () => {})
-    expect([monoReads, wallReads]).toEqual([1, 1])
+    expect([monoReads, wallReads]).toEqual([2, 2])
 
-    // Early wake in next() -> arm() reads each source at most once.
+    // Early wake in next() -> arm() (no prior timer to disarm) reads each source at most once.
     monoReads = 0; wallReads = 0
     at.wake(-10)
     expect([monoReads, wallReads]).toEqual([1, 1])
 
-    // Re-arming now() reads wall() once.
+    // Re-arming now() that disarms an existing timer re-reads wall() after external cancellation.
     monoReads = 0; wallReads = 0
     at.wall = 1_000_045
     clock.now()
-    expect(wallReads).toBe(1)
+    expect(wallReads).toBe(2)
 
     // Resume reads monotonic() once even with a wait queued.
     controller.suspend()

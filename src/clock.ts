@@ -413,11 +413,7 @@ export class ClockController {
         return
       }
       if (settled) cancel()
-      else if (signal?.aborted) {
-        cleanup()
-        cancel()
-        reject(signal.reason)
-      }
+      else if (signal?.aborted) onAbort()
     })
 
     const close = (): void => {

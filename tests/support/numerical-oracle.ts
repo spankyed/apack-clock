@@ -275,10 +275,10 @@ export const defineNumericalBoundaryOracle = (harness: ClockVariantHarness): voi
         t.close()
       }
 
-      // Finite positive wall overflow (`wallT = 2 * MAX_VALUE >= 2^1024`) saturates at `Number.MAX_VALUE` (matching `exact-clock/testing`).
+      // Positive wall overflow (`wallT = 2 * MAX_VALUE >= 2^1024`, `exp === 2047` with non-zero mantissa) maps specifically to `+Infinity` (not `NaN`).
       const posWallOverflow = harness.createTestClock({ wall: Number.MAX_VALUE })
       await posWallOverflow.advance(Number.MAX_VALUE)
-      expect(posWallOverflow.clock.now()).toBe(Number.MAX_VALUE)
+      expect(() => posWallOverflow.clock.now()).toThrow(/given Infinity/)
       posWallOverflow.close()
 
       // Negative wall overflow below -Number.MAX_VALUE -> maps to -Infinity (clock.now() throws RangeError since never finite yet).

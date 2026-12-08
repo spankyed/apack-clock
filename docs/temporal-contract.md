@@ -46,9 +46,11 @@ wake plans may legitimately differ because `deadline-clock` retains an already-c
   (`0x7fffffff`) and keeps at most one timer live at a time (including under synchronous reentrant controller calls
   made during `timer()` registration).
 - **`turn(run): void`** — Must never invoke `run` inline and must dispatch callbacks in FIFO request order.
-- **Supported reentrancy boundary:** Controllers explicitly handle synchronous `abort`, `close()`, `suspend()`,
-  `resume()`, and head cancellation triggered during `timer()` or `turn()` registration (including reentrant `resume()`
-  inside a reconciling timer `cancel()`). Arbitrary controller mutations from inside `monotonic()` or `wall()` source
+- **Supported reentrancy & normal-return boundary:** Controllers explicitly handle synchronous `abort`, `close()`,
+  `suspend()`, `resume()`, and head cancellation triggered during `timer()`, `cancel()`, or `turn()` registration
+  (including reentrant `suspend(); resume()` inside `disarm()` or reconciling `cancel()`). Full timer-ownership and
+  progress guarantees assume `timer()`, `cancel()`, and `turn()` return normally (do not throw after partially
+  committing external side effects). Arbitrary controller mutations from inside `monotonic()` or `wall()` source
   readers are outside the supported source contract.
 - **Exact-profile source boundary:** For ordinary `ClockSources`, `@apackdev/clock/exact-clock` embeds each finite
   binary64 `monotonic()` reading exactly via $E(r)$. Its companion `@apackdev/clock/exact-clock/testing` driver
@@ -148,11 +150,9 @@ Guarantees hold within these explicit finite bounds:
   - Single exact `BigInt` coordinate `nowT` in $2^{-1074}$ ms units (never rebased on dispatch, `next()`, `drain()`, or
     `setWall()`).
   - Downward projections (`floor_f64`): $\text{mono}(t) = \lfloor t \cdot 2^{-1074} \rfloor_{\text{f64}}$ and
-    $\text{wall}(t) = \min\bigl(\lfloor (\text{wallBaseT} + (t - \text{wallAnchorT})) \cdot 2^{-1074} \rfloor_{\text{f64}},\; \mathrm{MAX}\bigr)$.
-    Saturation policy: monotonic maps $[-\mathrm{MAX}, \mathrm{MAX}]$ to exact `floor_f64`, $(\mathrm{MAX}, 2^{1024})$
-    to `Number.MAX_VALUE`, $\ge 2^{1024}$ to `+Infinity`, and $< -\mathrm{MAX}$ to `-Infinity`; finite positive virtual
-    wall sums saturate at `Number.MAX_VALUE` (matching `exact-clock/testing`) so finite deadlines remain reachable and
-    `now()` never sees a spurious `+Infinity`, while explicit non-finite `setWall()` readings pass through unchanged.
+    $\text{wall}(t) = \lfloor (\text{wallBaseT} + (t - \text{wallAnchorT})) \cdot 2^{-1074} \rfloor_{\text{f64}}$.
+    Saturation policy: $[-\mathrm{MAX}, \mathrm{MAX}]$ exact `floor_f64`, $(\mathrm{MAX}, 2^{1024})$ saturates to
+    `Number.MAX_VALUE`, $\ge 2^{1024}$ maps to `+Infinity`, $< -\mathrm{MAX}$ maps to `-Infinity`.
   - Minimal duration boundary selection: binary search over representable non-negative binary64 readings (`<= 65`
     evaluations) for the least `raw >= mono(nowT)` satisfying $P(x) \equiv M(x) \ge \text{due}$, guaranteeing
     $P(\text{raw}) = \text{true}$ and $P(\operatorname{pred}(\text{raw})) = \text{false}$ whenever `raw > mono(nowT)`.
@@ -161,9 +161,11 @@ Guarantees hold within these explicit finite bounds:
     mutating state if `mono(targetT)` is non-finite. Splitting active `advance()` calls need not preserve the combined
     endpoint.
 - **Exact driver (`@apackdev/clock/exact-clock/testing`):**
-  - Supplies `nowT` directly via `exactMonotonicSources`; `elapsed()` and `clock.monotonic()` return nearest-even
-    `exactToFloat(nowT)`; virtual `wall()` returns downward `exactToFloor(wallBase + nowT - wallOrigin)` (saturating
-    positive overflow to `Number.MAX_VALUE`).
+  - Supplies `nowT` directly via `exactMonotonicSources`; `elapsed()` returns nearest-even `exactToFloat(nowT)` (total
+    virtual time, including suspended spans), `clock.monotonic()` returns nearest-even
+    `exactToFloat(activeBase + (nowT - resumeAnchor))` (active monotonic time, excluding suspended spans), and virtual
+    `wall()` returns downward `exactToFloor(wallBase + nowT - wallOrigin)` (saturating positive overflow to
+    `Number.MAX_VALUE`).
   - Closed-form wake crossing: `resumeAnchor + due - activeBase` for waits, `max(wallOrigin + due - wallBase, nowT)`
     for wall deadlines.
   - Exact-increment `advance(ms)`: freezes `targetT = nowT + E(ms)` and rejects with `RangeError` before mutating state
@@ -174,21 +176,24 @@ Guarantees hold within these explicit finite bounds:
 
 1. **Synchronous reentrancy during `timer()`, `cancel()`, or `turn()` registration:**
    - `sleep()` establishes abort and close handling before invoking `after()`, uses a single settlement discipline with
-     first-event-wins precedence between `abort` and `close`, cancels the entry immediately if settled synchronously
-     during registration (including when an earlier abort listener called `stopImmediatePropagation()`), and removes
-     both hooks on every terminal path (including failed admission).
+     first-observed-event-wins precedence between `abort` and `close`, cancels the entry immediately if settled
+     synchronously during registration, re-checks `signal?.aborted` after registration (catching aborts whose event
+     delivery was suppressed during registration without overriding an already-observed `close()`), and removes both
+     hooks on every terminal path (including failed admission).
    - `arm()` guards the entire disarm-and-arm reconciliation loop iteratively (`O(1)` stack depth) with `arming = true`
-     and resets `rearm` in `finally`, so synchronous `after()`, `until()`, `close()`, `suspend()`, `suspend(); resume()`,
-     or head cancellation inside `disarm()`'s `cancel()` or `from.timer()` never holds two live timers, never leaks a
-     timer, never invokes `from.timer()` or `from.turn()` while suspended/closed, and drops stale cached source samples
-     before re-reconciling.
-   - If `from.turn()` or `from.timer()` throws synchronously during `after()` or `until()`, `turning` and `arming`
-     reset cleanly and the unadmitted entry is rolled back so no ghost wait or permanent deadlock remains.
-   - `close()` clears waiting queues and closes owned turn handles before invoking `disarm()` and always rejects
-     pending `sleep()` promises in `finally` even if a host timer `cancel()` throws; `suspend()` always disarms any
-     live timer in `finally` even if observing `wall` throws.
+     and resets temporary reconciliation state in `finally`, so synchronous `after()`, `until()`, `close()`, `suspend()`,
+     `suspend(); resume()`, or head cancellation inside `disarm()`'s `cancel()` or `from.timer()` never holds two live
+     timers, never loses cancellation ownership of a timer, never invokes `from.timer()` or `from.turn()` while
+     suspended/closed, and invalidates cached `rawMono`/`rawWall` snapshots whenever an external `cancel()` ran or a
+     retry was requested.
+   - **Defensive source-failure hygiene:** Under the supported contract, `timer()`, `cancel()`, and `turn()` return
+     normally; if a faulty source throws synchronously, the controller performs defensive internal cleanup (resetting
+     `turning`, `arming`, and `rearm`, rolling back the unadmitted entry in `after()`/`until()`, clearing internal
+     queues and rejecting pending `sleep()` promises in `close()`'s `finally`, and disarming in `suspend()`'s
+     `finally`), without promising to retract an external timer or turn handle that a throwing source never returned or
+     failed to cancel.
    - Owned `MessageChannel` fallback turns ref `port1` while a turn is queued and unref it on delivery so pending turns
-     are not dropped on event-loop exit while idle clocks never hold Node open.
+     are not dropped on Node event-loop exit when `setImmediate` is absent, while idle clocks never hold Node open.
 2. **Invalid or overflowing arguments:** Throw/reject with `RangeError` while preserving all prior state (`elapsed`,
    `monotonic`, `now`, `waiting`).
 3. **Callback throws during dispatch / stepping:** Propagates to the caller; earlier callbacks have run, virtual time

@@ -637,11 +637,4 @@ describe('TestClock (@apackdev/clock/testing)', () => {
       testClock.close()
     }
   })
-
-  it('saturates finite positive virtual wall overflow at Number.MAX_VALUE without throwing on now()', async () => {
-    const testClock = new TestClock({ wall: Number.MAX_VALUE })
-    await testClock.advance(2 ** 972)
-    expect(testClock.clock.now()).toBe(Number.MAX_VALUE)
-    testClock.close()
-  })
 })

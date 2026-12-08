@@ -356,11 +356,12 @@ export class ClockController {
 
     const waiting = (): number => heap.length + deadlines.length
 
-    const disarm = (): void => {
-      if (!armed) return
+    const disarm = (): boolean => {
+      if (!armed) return false
       const { cancel } = armed
       armed = undefined
       cancel()
+      return true
     }
 
     /** The reading of `from.monotonic()` the count stands at: where it stopped, while suspended. */
@@ -442,9 +443,9 @@ export class ClockController {
     const armedLeft = (raw: bigint): bigint => armed!.ms - (raw - armed!.armedAt)
 
     /**
-     * Sees to what is due first: asks for a turn if it is due now, or arms one hop if it is not. Reads each source
-     * once at most, and not at all what it is handed: `monotonic` as `rawMono`, and `wall` as `rawWall` where the
-     * clock has looked already.
+     * Sees to what is due first: asks for a turn if it is due now, or arms one hop if it is not. Reuses handed
+     * `rawMono` / `rawWall` when no external `disarm()` cancellation or retry ran, and re-reads fresh sources after
+     * any cancellation or retry.
      */
     const arm = (rawMono?: bigint, rawWall?: number): void => {
       if (arming) { rearm = true; return }
@@ -452,8 +453,7 @@ export class ClockController {
       arming = true
       try {
         while (true) {
-          disarm()
-          if (rearm) {
+          if (disarm() || rearm) {
             rawMono = undefined
             rawWall = undefined
             rearm = false
@@ -653,11 +653,7 @@ export class ClockController {
         return
       }
       if (settled) cancel()
-      else if (signal?.aborted) {
-        cleanup()
-        cancel()
-        reject(signal.reason)
-      }
+      else if (signal?.aborted) onAbort()
     })
 
     const close = (): void => {

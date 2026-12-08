@@ -3,7 +3,7 @@ import { TestClock } from '../src/testing.ts'
 import { defineSharedClockConformance, type ClockVariantHarness } from './support/conformance.ts'
 import { defineNumericalBoundaryOracle } from './support/numerical-oracle.ts'
 import { defineOrderingsProfileFixture } from './support/orderings-compat.ts'
-import { defineRegistrationLifecycleTests } from './support/registration-lifecycle.ts'
+import { defineMessageChannelSubprocessTests, defineRegistrationLifecycleTests } from './support/registration-lifecycle.ts'
 
 const defaultHarness: ClockVariantHarness = {
   name: '@apackdev/clock',
@@ -15,3 +15,4 @@ defineSharedClockConformance(defaultHarness)
 defineNumericalBoundaryOracle(defaultHarness)
 defineOrderingsProfileFixture(defaultHarness)
 defineRegistrationLifecycleTests('@apackdev/clock', defaultHarness.createController)
+defineMessageChannelSubprocessTests('@apackdev/clock', '../../src/index.ts')

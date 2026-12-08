@@ -451,6 +451,41 @@ export const defineRegistrationLifecycleTests = (
         expect([...live]).toEqual([])
       }
 
+      // 1b. Reentrant suspend(); resume() inside disarm()'s cancel() keeps maxLive === 1 and loses no timer ownership on close().
+      {
+        let nextId = 0
+        const live = new Set<number>()
+        let maxLive = 0
+        let host!: VariantClockController
+        host = createController({
+          monotonic: () => 0,
+          wall: () => 1_000,
+          turn: () => {},
+          timer: () => {
+            const id = ++nextId
+            live.add(id)
+            maxLive = Math.max(maxLive, live.size)
+            let cancelled = false
+            return () => {
+              if (!cancelled) {
+                cancelled = true
+                live.delete(id)
+                if (id === 1) {
+                  host.suspend()
+                  host.resume()
+                }
+              }
+            }
+          },
+        })
+        host.clock.after(20, () => {})
+        host.clock.after(10, () => {})
+        expect(maxLive).toBe(1)
+        expect([...live]).toEqual([2])
+        host.close()
+        expect([...live]).toEqual([])
+      }
+
       // 2. Reentrant suspend() or close() inside disarm()'s cancel() blocks subsequent turn() and timer() calls.
       for (const action of ['suspend', 'close'] as const) {
         for (const secondDelay of [0, 10]) {
@@ -631,6 +666,24 @@ export const defineRegistrationLifecycleTests = (
         // Sleep's own listener was removed (only the test's stopImmediatePropagation listener remains).
         expect(removed).toBe(added - 1)
         host.close()
+
+        // If close() happened before a suppressed abort during registration, ClockClosedError still wins (`if (settled)` precedes `signal?.aborted`).
+        const aborter2 = new AbortController()
+        aborter2.signal.addEventListener('abort', (event) => { event.stopImmediatePropagation() })
+        let closingHost!: VariantClockController
+        closingHost = createController({
+          monotonic: () => 0,
+          wall: () => 1_000,
+          turn: () => {},
+          timer: () => {
+            closingHost.close()
+            aborter2.abort(new Error('suppressed-after-close'))
+            return () => {}
+          },
+        })
+        let closedErr: unknown
+        await closingHost.clock.sleep(100, { signal: aborter2.signal }).catch((err) => { closedErr = err })
+        expect(isClockClosedError(closedErr)).toBe(true)
       }
     })
   })
@@ -647,8 +700,8 @@ export const defineDeadlineRegistrationLifecycleTests = (
   createController: (sources?: Partial<ClockSources>) => DeadlineVariantClockController,
 ): void => {
   describe(`${name} — deadline registration & teardown hardening`, () => {
-    it('refreshes cached monotonic and wall samples after disarm() reentrancy without extra reads when non-reentrant', () => {
-      // 1. Non-reentrant head replacement reads monotonic once in after() and wall once in until().
+    it('invalidates cached monotonic and wall snapshots whenever disarm() or a retry runs, without extra reads when no timer was armed', () => {
+      // 1. With no prior armed timer, after(), until(), and resume() read each source once (no redundant re-reads).
       {
         let monoReads = 0
         let wallReads = 0
@@ -659,18 +712,72 @@ export const defineDeadlineRegistrationLifecycleTests = (
           timer: () => () => {},
         })
         host.clock.after(20, () => {})
-        monoReads = 0
-        host.clock.after(10, () => {})
         expect(monoReads).toBe(1)
-
-        host.clock.until(1_050, () => {})
-        wallReads = 0
-        host.clock.until(1_005, () => {})
-        expect(wallReads).toBe(1)
         host.close()
+
+        monoReads = 0
+        wallReads = 0
+        const host2 = createController({
+          monotonic: () => { monoReads++; return 0 },
+          wall: () => { wallReads++; return 1_000 },
+          turn: () => {},
+          timer: () => () => {},
+        })
+        host2.clock.until(1_050, () => {})
+        expect(monoReads).toBe(1)
+        expect(wallReads).toBe(1)
+        host2.close()
       }
 
-      // 2. Reentrant disarm() advancing monotonic & wall causes arm() to re-read fresh samples rather than reuse stale ones.
+      // 2. External disarm() advancing monotonic or wall WITHOUT calling any controller method (`rearm === false`) still invalidates snapshots.
+      {
+        let mono = 0
+        let wall = 1_000
+        let nextId = 0
+        let turns = 0
+        const delays: number[] = []
+        const host = createController({
+          monotonic: () => mono,
+          wall: () => wall,
+          turn: () => { turns++ },
+          timer: (ms) => {
+            const id = ++nextId
+            delays.push(ms)
+            return () => {
+              if (id === 1) mono = 100
+            }
+          },
+        })
+        host.clock.after(20, () => {})
+        host.clock.after(10, () => {})
+        // Cancellation advanced mono to 100 without touching the controller; due=10 is now due immediately on a turn, not another 10ms timer.
+        expect(delays).toEqual([20])
+        expect(turns).toBe(1)
+        host.close()
+
+        mono = 0
+        wall = 1_000
+        nextId = 0
+        delays.length = 0
+        const wallHost = createController({
+          monotonic: () => mono,
+          wall: () => wall,
+          turn: () => {},
+          timer: (ms) => {
+            const id = ++nextId
+            delays.push(ms)
+            return () => {
+              if (id === 1) wall = 1_007
+            }
+          },
+        })
+        wallHost.clock.until(1_020, () => {})
+        wallHost.clock.until(1_010, () => {})
+        expect(delays).toEqual([20, 3])
+        wallHost.close()
+      }
+
+      // 3. Retry after from.timer() triggers rearm (where disarm() returns false on the retry) still invalidates snapshots.
       {
         let mono = 0
         let wall = 1_000
@@ -684,21 +791,19 @@ export const defineDeadlineRegistrationLifecycleTests = (
           timer: (ms) => {
             const id = ++nextId
             delays.push(ms)
-            return () => {
-              if (id === 1) {
-                mono = 4
-                // New earlier head (due = 4 + 5 = 9 < 10) sets `rearm = true`; if stale rawMono=0 were kept, delay would be 9 instead of 5.
-                host.clock.after(5, () => {})
-              }
+            if (id === 1) {
+              mono = 4
+              host.clock.after(5, () => {})
             }
+            return () => {}
           },
         })
         host.clock.after(20, () => {})
-        host.clock.after(10, () => {})
+        // First arm saw due=20 (delay 20); inside timer(), mono moved to 4 and after(5) (due=9) set rearm=true.
+        // Retry must use fresh mono=4 (delay 5), not stale rawMono=0 (delay 9).
         expect(delays).toEqual([20, 5])
         host.close()
 
-        // Same check for until() passing rawWall into arm(): disarm() reentrancy advancing wall must refresh rawWall.
         mono = 0
         wall = 1_000
         nextId = 0
@@ -711,17 +816,15 @@ export const defineDeadlineRegistrationLifecycleTests = (
           timer: (ms) => {
             const id = ++nextId
             delays.push(ms)
-            return () => {
-              if (id === 1) {
-                wall = 1_007
-                // New earlier head (target 1009 < 1010) sets `rearm = true`; if stale rawWall=1000 were kept, delay would be 9 instead of 2.
-                wallHost.clock.until(1_009, () => {})
-              }
+            if (id === 1) {
+              wall = 1_007
+              wallHost.clock.until(1_009, () => {})
             }
+            return () => {}
           },
         })
         wallHost.clock.until(1_020, () => {})
-        wallHost.clock.until(1_010, () => {})
+        // Retry must use fresh wall=1007 (delay 2), not stale rawWall=1000 (delay 9).
         expect(delays).toEqual([20, 2])
         wallHost.close()
       }
@@ -793,5 +896,61 @@ export const defineDeadlineRegistrationLifecycleTests = (
         host.close()
       }
     })
+  })
+}
+
+const isNodeRuntime = typeof process !== 'undefined' && typeof process.versions?.node === 'string'
+
+export const defineMessageChannelSubprocessTests = (name: string, relativeEntry: string): void => {
+  describe(`${name} — Node MessageChannel fallback liveness`, () => {
+    it.skipIf(!isNodeRuntime)(
+      'keeps Node alive for pending after(0) and timer-to-turn handoffs when setImmediate is absent, then exits cleanly when idle',
+      async () => {
+        const cpSpecifier = ['node', 'child_process'].join(':')
+        const { execFileSync } = await import(/* @vite-ignore */ cpSpecifier) as {
+          execFileSync: (file: string, args: readonly string[], options: { encoding: 'utf8'; timeout: number }) => string
+        }
+        const entryUrl = new URL(relativeEntry, import.meta.url).href
+
+        // 1. Immediate after(0) runs on MessageChannel fallback and process exits cleanly without close().
+        const immediateOut = execFileSync(
+          process.execPath,
+          [
+            '--input-type=module',
+            '-e',
+            [
+              'delete globalThis.setImmediate;',
+              `const { ClockController } = await import(${JSON.stringify(entryUrl)});`,
+              'const host = new ClockController();',
+              'let ran = false;',
+              'host.clock.after(0, () => { ran = true; });',
+              'process.on("beforeExit", () => console.log("IMMEDIATE:" + String(ran)));',
+            ].join('\n'),
+          ],
+          { encoding: 'utf8', timeout: 5_000 },
+        )
+        expect(immediateOut.trim()).toBe('IMMEDIATE:true')
+
+        // 2. Real setTimeout -> MessageChannel turn handoff for two due waits both run, then process exits cleanly without close().
+        const handoffOut = execFileSync(
+          process.execPath,
+          [
+            '--input-type=module',
+            '-e',
+            [
+              'delete globalThis.setImmediate;',
+              `const { ClockController } = await import(${JSON.stringify(entryUrl)});`,
+              'const host = new ClockController();',
+              'const ran = [];',
+              'host.clock.after(5, () => { ran.push("A"); });',
+              'host.clock.after(5, () => { ran.push("B"); });',
+              'process.on("beforeExit", () => console.log("HANDOFF:" + ran.join(",")));',
+            ].join('\n'),
+          ],
+          { encoding: 'utf8', timeout: 5_000 },
+        )
+        expect(handoffOut.trim()).toBe('HANDOFF:A,B')
+      },
+    )
   })
 }
