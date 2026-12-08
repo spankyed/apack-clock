@@ -21,6 +21,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       variant: ${{ steps.detect.outputs.variant }}
+      mutant_variants: ${{ steps.detect.outputs.mutant_variants }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -91,7 +92,15 @@ jobs:
           else
             variant="none"
           fi
+          if [ "$variant" = "all" ]; then
+            mutant_variants='["clock","deadline-clock","exact-clock"]'
+          elif [ "$variant" = "none" ]; then
+            mutant_variants='[]'
+          else
+            mutant_variants="[\"$variant\"]"
+          fi
           echo "variant=$variant" | tee -a "$GITHUB_OUTPUT"
+          echo "mutant_variants=$mutant_variants" | tee -a "$GITHUB_OUTPUT"
 
   suite:
     name: suite (${{ matrix.os }})
@@ -153,12 +162,17 @@ jobs:
           CLOCK_VARIANT: ${{ needs.changes.outputs.variant }}
         run: npm run test:browser
 
-  # Every mutant of the changed source variant(s), run without blanket suppressions and audited by the
-  # source-bound transformation gate (`scripts/mutation-gate.mjs` + `mutation-equivalents.json`).
+  # Every mutant of the changed source variant(s), run in parallel per variant without blanket suppressions and audited
+  # by the source-bound transformation gate (`scripts/mutation-gate.mjs` + `mutation-equivalents.json`).
   mutants:
+    name: mutants (${{ matrix.variant }})
     needs: [changes]
     if: needs.changes.outputs.variant != 'none'
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ${{ fromJSON(needs.changes.outputs.mutant_variants) }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -167,12 +181,12 @@ jobs:
           cache: npm
       - run: npm ci
       - env:
-          CLOCK_VARIANT: ${{ needs.changes.outputs.variant }}
+          CLOCK_VARIANT: ${{ matrix.variant }}
         run: npm run mutants
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: mutation-report-${{ needs.changes.outputs.variant }}
+          name: mutation-report-${{ matrix.variant }}
           path: reports/mutation/
           retention-days: 30
           if-no-files-found: warn
