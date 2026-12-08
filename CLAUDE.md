@@ -33,11 +33,12 @@ and this file holds internal design details, vocabulary, proof-domain bounds, an
 - **Specs & verification:**
   - `tests/clock.spec.ts`, `tests/testing.spec.ts`, `tests/conformance.spec.ts`, `tests/proof.spec.ts`,
     `tests/model.spec.ts`, `tests/contracts.spec.ts`, `tests/worker.spec.ts` cover the default variant.
-  - `tests/support/conformance.ts`, `tests/support/numerical-oracle.ts`, `tests/support/numerical-corpus.ts`, and
-    `tests/support/orderings-compat.ts` hold shared conformance & stopping-state invariants, an independent numerical
-    boundary oracle and rational-certified multi-suspend/continuation/competing-candidate corpus (without importing
-    production arithmetic helpers), and a pinned `@apackdev/orderings` common-profile compatibility fixture run against
-    both `Number`-based variants.
+  - `tests/support/conformance.ts`, `tests/support/registration-lifecycle.ts`, `tests/support/checked-sources.ts`,
+    `tests/support/numerical-oracle.ts`, `tests/support/numerical-corpus.ts`, and `tests/support/orderings-compat.ts`
+    hold shared conformance & stopping-state invariants, reentrant registration/cancellation lifecycle checks, the
+    assume–guarantee source monitor, an independent numerical boundary oracle and rational-certified
+    multi-suspend/continuation/competing-candidate corpus (without importing production arithmetic helpers), and a
+    pinned `@apackdev/orderings` common-profile compatibility fixture run against both `Number`-based variants.
   - `tests/deadline-clock/` holds the deadline-clock variant specs plus the cross-variant differential conformance
     suite (`differential.spec.ts`).
   - `tests/exact-clock/` holds the exact-clock unit, contract, rational-oracle model, bounded-proof, testing, and
@@ -105,8 +106,8 @@ Use these eight words consistently across `src/`, comments, specs, and docs:
 ## Rules
 
 - **Nothing runs early**, whatever a timer does. What is due is decided by reading `monotonic` (and `wall` for
-  `until()` in `deadline-clock`), never by a timer having woken. Sub-millisecond remainders round up (`Math.ceil`) so OS
-  jitter never spins at `0 ms`.
+  `until()` in `deadline-clock` and `exact-clock`), never by a timer having woken. Sub-millisecond remainders round up
+  (`Math.ceil` on the `Number` profiles; exact `ceilMilliseconds` on `exact-clock`) so OS jitter never spins at `0 ms`.
 - **Nothing is guessed from a late timer.** It does not say whether the machine slept. Whoever is told says so through
   `suspend()` and `resume()`.
 - **How long is `monotonic()`; the time it is, `wall`.** Wall readings never construct or move stored duration deadlines

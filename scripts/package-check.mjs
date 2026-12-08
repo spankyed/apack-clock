@@ -1,13 +1,13 @@
 // Build reproducibility, emitted size ceilings, and deterministic complexity/resource checks on the compiled package:
 //   1. Snapshots `dist/`, rebuilds `dist/` cleanly from scratch, and asserts every emitted file matches byte-for-byte.
-//   2. Records and bounds raw and gzipped sizes of default and deadline-clock runtime and testing entries.
-//   3. Runs deterministic black-box resource/operation-count checks on both compiled variants:
+//   2. Records and bounds raw and gzipped sizes of default, deadline-clock, and exact-clock runtime and testing entries.
+//   3. Runs deterministic black-box resource/operation-count checks across all three compiled variants:
 //      - At most 1 armed host timer across 1,000 non-head asks and cancels (`O(1)` head stability).
 //      - Zero redundant re-arms/cancels on 1,000 progressing fractional cross-queue insertions in BOTH directions
-//        (`until` behind `after`, and `after` behind `until`).
+//        (`until` behind `after`, and `after` behind `until`) on deadline-clock and exact-clock.
 //      - Tombstone-free `O(n)` cancellation hygiene across 10,000 registered and cancelled entries.
 //      - Synchronous `O(k log n)` promotion of 1,000 reached deadlines on `resume()` draining in strict wall-target
-//        order with 0 host timer re-arms during the synchronous turn drain.
+//        order with 0 host timer re-arms during the synchronous turn drain on deadline-clock and exact-clock.
 //
 //   npm run package:check
 import { execFileSync } from 'node:child_process'
@@ -202,14 +202,13 @@ const { ClockController: DeadlineClockController } = await import(pathToFileURL(
   dController.close()
 }
 
-// 3. Deadline clock: O(k log n) synchronous promotion of k = 1,000 reached deadlines on resume() drains in strict target order with 0 extra timer arms.
-{
+const checkResumePromotion = (ControllerCtor, label) => {
   let pMono = 0
   let pWall = 0
   let timerArmsAfterResume = 0
   let resumed = false
   const turns = []
-  const pController = new DeadlineClockController({
+  const pController = new ControllerCtor({
     monotonic: () => pMono,
     wall: () => pWall,
     timer: () => {
@@ -229,16 +228,19 @@ const { ClockController: DeadlineClockController } = await import(pathToFileURL(
   pController.resume()
   while (turns.length > 0) turns.shift()()
   if (order.length !== 1_000 || order[0] !== 1 || order[999] !== 1_000) {
-    throw new Error(`Expected 1,000 promoted deadlines in strict target order 1..1000, got len=${order.length} first=${order[0]} last=${order[order.length - 1]}`)
+    throw new Error(`Expected 1,000 promoted deadlines in strict target order 1..1000 for ${label}, got len=${order.length} first=${order[0]} last=${order[order.length - 1]}`)
   }
   for (let i = 1; i < order.length; i++) {
-    if (order[i] !== order[i - 1] + 1) throw new Error(`Out-of-order promoted deadline at index ${i}: ${order[i - 1]} -> ${order[i]}`)
+    if (order[i] !== order[i - 1] + 1) throw new Error(`Out-of-order promoted deadline for ${label} at index ${i}: ${order[i - 1]} -> ${order[i]}`)
   }
   if (timerArmsAfterResume !== 0 || pController.waiting() !== 0) {
-    throw new Error(`Expected 0 timer arms and 0 waiting after draining 1,000 promoted deadlines, saw arms=${timerArmsAfterResume}, waiting=${pController.waiting()}`)
+    throw new Error(`Expected 0 timer arms and 0 waiting after draining 1,000 promoted deadlines for ${label}, saw arms=${timerArmsAfterResume}, waiting=${pController.waiting()}`)
   }
   pController.close()
 }
+
+// 3. Deadline clock: O(k log n) synchronous promotion of k = 1,000 reached deadlines on resume() drains in strict target order with 0 extra timer arms.
+checkResumePromotion(DeadlineClockController, 'deadline-clock')
 
 // 4. Exact clock: progressing fractional cross-queue stability (both directions) and 1,000 promoted deadlines on resume().
 const { ClockController: ExactClockController } = await import(pathToFileURL(path.join(distDir, 'exact-clock/index.js')).href)
@@ -278,6 +280,7 @@ for (const first of ['wait', 'deadline']) {
   headEntry()
   eController.close()
 }
+checkResumePromotion(ExactClockController, 'exact-clock')
 
 console.log(
   `reproducible build verified (${first.size} files, sha256=${first.get('clock.js').slice(0, 12)}), ` +
