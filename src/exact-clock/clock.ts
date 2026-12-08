@@ -142,11 +142,7 @@ interface Entry {
 
 /** Strict total order on a heap: earliest `due` first, then lowest unique `order`. */
 const before = (a: Entry, b: Entry): boolean =>
-  a.due < b.due || (
-    a.due === b.due &&
-    // Stryker disable next-line EqualityOperator: every entry has a unique order, so < and <= are equivalent.
-    a.order < b.order
-  )
+  a.due < b.due || (a.due === b.due && a.order < b.order)
 
 const assertFinite = (ms: number): void => {
   if (!Number.isFinite(ms)) throw new RangeError(`A clock expects a finite wait in milliseconds, and was given ${String(ms)}`)
@@ -383,7 +379,6 @@ export class ClockController {
       const wall = from.wall()
       if (Number.isFinite(wall)) {
         const latest = said === undefined ? wall : Math.max(said, wall)
-        // Stryker disable next-line ConditionalExpression: if (true) is an equivalent cache bypass; if (false) is independently verified by the unsuppressed BlockStatement mutant below.
         if (latest !== said) {
           saidExact = floatToExact(latest)
         }
@@ -477,7 +472,6 @@ export class ClockController {
             break
           }
           const token = {}
-          // Stryker disable next-line EqualityOperator: at left === MAX_TIMER_EXACT, ceilMilliseconds(left) equals MAX_TIMER_MS.
           const ms = left > MAX_TIMER_EXACT ? MAX_TIMER_MS : Number(ceilMilliseconds(left))
           const cancel = from.timer(ms, () => {
             if (armed?.token !== token) return

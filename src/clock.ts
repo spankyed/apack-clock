@@ -87,7 +87,6 @@ interface Entry {
 }
 
 const before = (a: Entry, b: Entry): boolean =>
-  // Stryker disable next-line EqualityOperator: every entry has a unique seq, so < and <= are equivalent.
   a.due < b.due || (a.due === b.due && a.seq < b.seq)
 
 const assertFinite = (ms: number): void => {

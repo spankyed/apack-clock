@@ -68,7 +68,7 @@ jobs:
                 src/clock.ts|src/testing.ts|src/index.ts|tests/*.spec.ts)
                   run_clock=true
                   ;;
-                package.json|package-lock.json|tsconfig*.json|vitest*.ts|stryker.config.mjs|.github/workflows/*|scripts/*|tests/support/*)
+                package.json|package-lock.json|tsconfig*.json|vitest*.ts|stryker.config.mjs|mutation-equivalents.json|.github/workflows/*|scripts/*|tests/support/*)
                   run_clock=true
                   run_deadline=true
                   run_exact=true
@@ -117,6 +117,7 @@ jobs:
           CLOCK_VARIANT: ${{ needs.changes.outputs.variant }}
         run: npm test
       - run: npm run workflows:check
+      - run: npm run mutants:check
       # Build determinism (byte-for-byte), emitted size ceilings, and steady-state timer cost.
       - run: npm run package:check
       # The package as a consumer gets it: packed, installed elsewhere, typechecked on TS 5.7, and the README example run.
@@ -152,7 +153,8 @@ jobs:
           CLOCK_VARIANT: ${{ needs.changes.outputs.variant }}
         run: npm run test:browser
 
-  # Every mutant of the changed source variant(s), run against its specs: one that survives fails.
+  # Every mutant of the changed source variant(s), run without blanket suppressions and audited by the
+  # source-bound transformation gate (`scripts/mutation-gate.mjs` + `mutation-equivalents.json`).
   mutants:
     needs: [changes]
     if: needs.changes.outputs.variant != 'none'
@@ -167,6 +169,13 @@ jobs:
       - env:
           CLOCK_VARIANT: ${{ needs.changes.outputs.variant }}
         run: npm run mutants
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mutation-report-${{ needs.changes.outputs.variant }}
+          path: reports/mutation/
+          retention-days: 30
+          if-no-files-found: warn
 
   # The one check a release waits on: every job above passed (or was skipped cleanly on docs-only changes).
   ci-pass:

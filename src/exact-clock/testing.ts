@@ -20,10 +20,8 @@ export interface TestClockOptions {
 
 const DEFAULT_MAX_STEPS = 10_000
 
-// Stryker disable next-line EqualityOperator: equal values return the same bigint on either branch.
 const maxT = (a: bigint, b: bigint): bigint => (a > b ? a : b)
 // Uses `a - b < 0n` rather than `a < b` so both arguments must be bigint (guards against `undefined` at runtime).
-// Stryker disable next-line EqualityOperator: equal values return the same bigint on either branch.
 const minT = (a: bigint, b: bigint): bigint => (a - b < 0n ? a : b)
 
 const toWall = (value: number | Date): number => (typeof value === 'number' ? value : value.getTime())
