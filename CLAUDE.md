@@ -43,7 +43,7 @@ and this file holds internal design details, vocabulary, proof-domain bounds, an
     worker suites (`exact.spec.ts`, `exact-contract.spec.ts`, etc.).
   - Variant scoping uses `CLOCK_VARIANT=clock|deadline-clock|exact-clock|all` in `vitest.config.ts`,
     `stryker.config.mjs`, and `.github/workflows/ci.yml`.
-- `docs/temporal-contract.md` is the canonical contract; `docs/deferred/` records variant history.
+- `docs/temporal-contract.md` is the canonical contract; `docs/wont-do/` records intentionally declined optimizations and revisit triggers.
 - `scripts/` is what CI and a release run: build determinism, size ceilings, and deterministic complexity/resource
   checks (`package-check.mjs`), consumer runtime + TS 5.7 ES2023 typecheck smoke (`package-smoke.mjs`), `publint` +
   `attw` (`package-lint.mjs`), and the check that no workflow publishes to npm (`workflows-check.mjs`).
@@ -56,10 +56,14 @@ and this file holds internal design details, vocabulary, proof-domain bounds, an
   multiple `after()` / `until()` / cancel edits inside one callback settle into at most one underlying timer call.
 - **Stale wakeup guard (`armed.token`):** every armed underlying timer carries a fresh object token so a cancelled
   timer firing late cannot disarm or leak a newer timer.
-- **Unified active monotonic timeline (`O(1)` `resume()`):** duration eligibility and `clock.monotonic()` observations
-  use the same active-time expression `Math.min(activeBase + (raw - resumeAnchor), raw)` with immutable stored duration
-  `due` values. Stored duration deadlines remain unchanged across suspension, resumption does not rebase individual
-  duration entries, and active time remains finite and `<= raw` across supported finite source histories.
+- **Unified active monotonic timeline (`O(1)` active-anchor accounting):** duration eligibility and `clock.monotonic()`
+  observations share one active monotonic timeline with immutable stored duration `due` values. On the two `Number`
+  profiles (`@apackdev/clock` and `@apackdev/clock/deadline-clock`), active time uses
+  `Math.min(activeBase + (raw - resumeAnchor), raw)` and stays finite and `<= raw` across supported finite source
+  histories; `@apackdev/clock/exact-clock` maintains the same active-anchor structure in exact `2^-1074` ms `BigInt`
+  coordinates (projected to nearest-even `Number` by `monotonic()`). Resumption never rebases individual duration
+  entries: active-anchor accounting on `resume()` is `O(1)`, plus `O(k log n)` reached-deadline promotion on
+  `deadline-clock`/`exact-clock` and any supported source/reentry work (`arm()` / `turn()`).
 
 ## Proof-domain bounds
 
@@ -75,9 +79,10 @@ See [docs/temporal-contract.md](docs/temporal-contract.md) for the full specific
 - **Relational & trajectory claims:** invariance across `advance()`, `drain()`, and repeated `next()`, and invariance
   to side-effect-free callbacks, assume controlled observations (no unmodeled external nondeterminism, and in
   `deadline-clock`, no added/removed wall-observing `until()` calls that shift `said` across wall jumps).
-- **Exact-deadline domain:** always distinguish between the stored `Number` deadline (`monotonic() + ms`), the first
-  eligible representable `Number` raw reading (`activeAtRaw(raw) >= due`), and the first eligible exact virtual
-  coordinate (`nowT` in `2^-1074` ms units).
+- **Exact-deadline domain:** on the two `Number` profiles, always distinguish between the stored `Number` deadline
+  (`monotonic() + ms`), the first eligible representable `Number` raw reading (`activeAtRaw(raw) >= due`), and the
+  first eligible exact virtual coordinate (`nowT` in `2^-1074` ms units); on `exact-clock`, the authoritative deadline
+  is exact `BigInt` (`due`) while `monotonic()` is its nearest-even `Number` projection.
 
 ## Glossary (one voice)
 
@@ -85,7 +90,7 @@ Use these eight words consistently across `src/`, comments, specs, and docs:
 
 | Word | Meaning |
 |---|---|
-| `due` | The moment on `monotonic()` (active time, excluding suspended spans) when an entry may run |
+| `due` | The moment in the profile's authoritative active-time domain (binary64 `Number` on the two `Number` profiles; exact `2^-1074` ms `BigInt` on `exact-clock`, excluding suspended spans) when an entry may run — not necessarily recoverable from public `monotonic()` on `exact-clock` |
 | `waits` | An entry still in the queue, not yet run or called off (`waiting()` counts them) |
 | `armed` | The single underlying timer currently set for what is due first |
 | `turn` | One turn of the event loop, in which at most one due entry runs |

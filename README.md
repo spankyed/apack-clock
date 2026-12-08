@@ -47,6 +47,12 @@ Each public runtime entry (`@apackdev/clock`, `@apackdev/clock/deadline-clock`, 
 exports only `ClockController`, `ClockClosedError`, and `MAX_TIMER_MS` (plus their TypeScript types). Internal testing
 hooks stay package-private.
 
+> **Use the matching testing entrypoint for your production profile:** `@apackdev/clock` → `@apackdev/clock/testing`,
+> `@apackdev/clock/deadline-clock` → `@apackdev/clock/deadline-clock/testing`, and `@apackdev/clock/exact-clock` →
+> `@apackdev/clock/exact-clock/testing`. `@apackdev/clock/exact-clock/testing` implements a different temporal contract
+> (exact-increment `advance()`, preserved positive sub-ULP waits), not a higher-precision substitute for either `Number`
+> testing driver.
+
 ## Wiring the host
 
 The host constructs one `ClockController`, hands `controller.clock` to subsystems, wires OS sleep notifications if it
@@ -165,6 +171,10 @@ boundaries.
   equivalence additionally requires compatible observations, callback effects, and lifecycle operations.
 - **Exact suspension accounting:** `activeBase` and `resumeAnchor` are exact `BigInt` coordinates, eliminating
   intermediate float rounding and suspension-boundary overflow.
+- **Source authority & embedding:** Ordinary `Number` `ClockSources` readings are embedded into $2^{-1074}$ ms `BigInt`
+  units exactly, while the companion virtual driver (`@apackdev/clock/exact-clock/testing`) can supply finer exact
+  coordinates through the package-private exact adapter. Exact arithmetic preserves what a source supplies; it does not
+  create precision or historical information absent from a source.
 - **Observation vs. eligibility:** `clock.monotonic()` returns a nearest-even `Number` projection for observation;
   duration eligibility uses the underlying exact coordinate.
 - **Wall-deadline arbitration:** Promoted wall deadlines compute `at - (saidExact - target)` exactly from observed
@@ -175,7 +185,7 @@ boundaries.
 
 ### Errors
 
-- **Non-finite `ms` (`NaN`, `±Infinity`) or overflowing stored `Number` deadline (`monotonic() + ms` overflows to `Infinity`):** `after` throws `RangeError`; `sleep` rejects with `RangeError`.
+- **Non-finite `ms` (`NaN`, `±Infinity`), or overflowing stored `Number` deadline on the two `Number` profiles (`monotonic() + ms` overflows to `Infinity`):** `after` throws `RangeError`; `sleep` rejects with `RangeError`. (`@apackdev/clock/exact-clock` stores exact `BigInt` duration sums and does not overflow finite `ms`, while still rejecting non-finite `ms` with `RangeError`.)
 - **Initially non-finite `wall()`:** `now()` (and `until()` in `@apackdev/clock/deadline-clock`) throws `RangeError` if `wall()` has never returned a finite reading yet. Once a finite reading has been seen, later non-finite or backward readings keep what `now()` last said.
 - **Aborted `signal`:** `sleep` cancels its wait and rejects with `signal.reason`. (If an earlier listener on `signal` suppresses the abort event via `stopImmediatePropagation()`, `sleep` rejects with `signal.reason` when it would have resolved instead of resolving.)
 - **Closed clock:** `after` (and `until` in `deadline-clock`) throws and `sleep` rejects with `ClockClosedError`. Match it structurally by name rather than `instanceof`, so cross-realm and duplicate package loads still match:
@@ -198,13 +208,13 @@ relies on these four contracts:
 
 ## What holds
 
-- **Nothing runs early (to IEEE-754 double precision).** Duration is measured on `monotonic`, and what is due is checked again on every wake; an early timer runs nothing, and sub-millisecond remainders round up so OS jitter never spins at `0 ms`. (Standard float64 addition `monotonic() + ms` applies; positive delays smaller than half a ULP at the current monotonic timestamp round to `0`.)
+- **Nothing runs early (relative to the profile's authoritative deadline).** Duration is measured on the active monotonic timeline, and eligibility is checked again on every wake; an early timer runs nothing, and sub-millisecond host remainders round up so OS jitter never spins at `0 ms`. On the two `Number` profiles (`@apackdev/clock` and `@apackdev/clock/deadline-clock`), deadlines use ordinary IEEE-754 float64 addition `monotonic() + ms`, so positive delays smaller than half a ULP at the current monotonic timestamp collapse to `0`; on `@apackdev/clock/exact-clock`, positive sub-ULP waits are preserved in exact $2^{-1074}$ ms units.
 - **Setting the time of day moves nothing `after` waits for.** Wall readings never construct or move stored duration deadlines (even when timer reconciliation in `deadline-clock` or `exact-clock` observes pending wall deadlines).
-- **`monotonic()` stays finite, never goes back, never exceeds raw `monotonic()`, and excludes suspended spans.** Measuring `clock.monotonic() - start` uses the same active-time expression as `after()` and `sleep()` across `suspend()`/`resume()` and `close()`.
+- **`monotonic()` stays finite, never goes back, never exceeds raw `monotonic()`, and excludes suspended spans.** Measuring `clock.monotonic() - start` tracks the same active monotonic timeline as `after()` and `sleep()` across `suspend()`/`resume()` and `close()` (exact binary64 active time on the two `Number` profiles; nearest-even `Number` projection of the exact active coordinate on `exact-clock`).
 - **What `now()` says never goes back.** If `wall` moves backward or reads non-finite, `now()` keeps its last reading until `wall` passes it.
 - **At most one underlying timer**, for what is due first, and none once nothing waits, while suspended, or once closed.
 - **Any finite wait works.** Waits longer than `MAX_TIMER_MS` (2 147 483 647 ms, about 24.8 days) wake in steps and run when due. Negative finite waits are treated as `0`.
-- **Each callback gets a turn of its own**, and nothing runs inline: `after(0, run)` runs on a later turn. Of two waits due at the same stored `Number` deadline, the one asked first runs first.
+- **Each callback gets a turn of its own**, and nothing runs inline: `after(0, run)` runs on a later turn. Of two waits due at the same authoritative deadline, the one asked first runs first (on the two `Number` profiles, waits whose `monotonic() + ms` sums round to the same stored `Number` tie by registration order).
 - **Woken late, everything due runs**, in order, one turn each, and what is not yet due keeps waiting.
 - **What a callback throws is its own.** The error propagates to whatever woke the clock, and remaining waits still run.
 - **Zero runtime dependencies.** Runs in Node, Chromium, Firefox, WebKit, and dedicated Web Workers from one source.
@@ -220,7 +230,7 @@ relies on these four contracts:
 ## What it does not do
 
 - **It does not know the machine slept.** A late timer does not distinguish sleep from throttling, so nothing here guesses. Where `monotonic` pauses during sleep, sleep is not counted; where `monotonic` ticks through sleep, waits fire on wake just as `setTimeout` does, unless the host calls `suspend()` and `resume()`.
-- **The root entry (`@apackdev/clock`) does not schedule by time of day.** `after` is for durations; opt into `@apackdev/clock/deadline-clock` for wall-clock `until()` deadlines ([wall-deadlines-and-sleep.md](docs/deferred/wall-deadlines-and-sleep.md)).
+- **The root entry (`@apackdev/clock`) does not schedule by time of day.** `after` is for durations; opt into `@apackdev/clock/deadline-clock` for wall-clock `until()` deadlines ([temporal-contract.md](docs/temporal-contract.md)).
 - **Hidden browser tabs wake seldom.** Browsers throttle hidden-tab timers (often to once per minute), so waits there may run late, and never early.
 
 ## Requirements & installing

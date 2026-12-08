@@ -219,7 +219,16 @@ Guarantees hold within these explicit finite bounds:
   `suspend()`/`resume()` is `O(1)`, while any public operation that observes wall deadlines and promotes $k$ reached
   deadlines (`now()`, `until()`, `suspend()`, `resume()`, or a head `cancel()` that re-arms while deadlines wait) can
   perform $O((k + 1) \log n)$ synchronous work.
-- **Determinism limits:** `TestClock` isolates code wired to `Clock`, not ambient global `setTimeout` or external I/O.
-  Equivalence with `@apackdev/orderings` holds over the pinned common ideal-clock profile (`now`, `monotonic`, `after`,
-  `sleep`, zero host timer jitter, single-callback-per-turn dispatch, FIFO ties, microtask settlement between turns),
-  not unrestricted late host timer schedules.
+- **Determinism limits & `@apackdev/orderings` correspondence:** `TestClock` isolates code wired to `Clock`, not ambient
+  global `setTimeout` or external I/O. Matching the `Clock` interface permits source-code reuse across all three
+  `apack-clock` profiles and `@apackdev/orderings`, whereas **behavioral correspondence** additionally requires matching
+  operational, numerical, and source-information conditions:
+  - *Operational:* zero host timer jitter, single-callback-per-turn dispatch, FIFO ties, microtask settlement between
+    turns, and no unrestricted late host timer deliveries.
+  - *Numerical:* finite representable binary64 coordinates and waits where the compared profiles agree (for example,
+    without sub-ULP rounding divergence between `Number` profiles and `exact-clock`, and without `Number` deadline
+    overflow).
+  - *Source & timeline authority:* `@apackdev/orderings` runs on a single scenario timeline (`now() === monotonic()`
+    starting at `0`, with no wall-clock jumps and with `clockControl.suspend()` pausing the single `'clock'` lane).
+    Correspondence therefore holds over that shared single-timeline fragment, not over wall-clock jumps, sleep-spanning
+    wall deadlines, or source-provided sub-ULP coordinates.
