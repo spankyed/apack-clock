@@ -1184,10 +1184,16 @@ export const defineDeadlineRegistrationLifecycleTests = (
           }
           expect(resumeWallReads).toEqual([wallOnResume])
           expect(seen.length).toBe(seenBeforeResume)
-          // Register a zero-delay competitor immediately after resume() returns, before any turn runs:
-          // pre-return admission gives `deadline` the earlier FIFO ticket ahead of `post-wait`.
-          host.clock.after(0, () => { seen.push('post-wait') })
+          const expectedTurnsAtReturn = service === 'running-callback' ? 0 : (service === 'idle' ? (wallOnResume >= 100 ? 1 : 0) : 1)
+          const expectedTimersAtReturn = service === 'idle' && wallOnResume < 100 ? 1 : 0
+          expect(turns.length).toBe(expectedTurnsAtReturn)
+          expect(liveTimers).toBe(expectedTimersAtReturn)
           wall = wallAfterResume
+          // Register a zero-delay competitor after wall has already transitioned post-resume:
+          // in the 200 -> 0 case, after(0) cannot rescue a missed read, so pre-return admission is
+          // required for `deadline` to take an earlier FIFO ticket ahead of `post-wait`.
+          host.clock.after(0, () => { seen.push('post-wait') })
+          expect(seen.length).toBe(seenBeforeResume)
         }
 
         host.clock.until(100, () => { seen.push('deadline') })
@@ -1229,8 +1235,8 @@ export const defineDeadlineRegistrationLifecycleTests = (
         expect(positive.liveTimers).toBe(0)
         expect(positive.turns).toEqual([])
 
-        // Negative control: below target at resume() (50), then crossing after `post-wait` registration (200);
-        // `deadline` is admitted only on later servicing, so `post-wait` runs ahead of `deadline`.
+        // Negative control: below target at resume() (50), then crossing immediately after resume() returns (200)
+        // before `post-wait` registration; `post-wait` still takes the earlier ticket ahead of `deadline`.
         const control = runServiceCase(service, 50, 200)
         expect(control.seen).toEqual([...prefix, 'post-wait', 'deadline'])
         expect(control.finalNow).toBe(200)
