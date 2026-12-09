@@ -185,10 +185,10 @@ boundaries.
 
 ### Errors
 
-- **Non-finite `ms` (`NaN`, `±Infinity`), or overflowing stored `Number` deadline on the two `Number` profiles (`monotonic() + ms` overflows to `Infinity`):** `after` throws `RangeError`; `sleep` rejects with `RangeError`. (`@apackdev/clock/exact-clock` stores exact `BigInt` duration sums and does not overflow finite `ms`, while still rejecting non-finite `ms` with `RangeError`.)
-- **Initially non-finite `wall()`:** `now()` (and `until()` in `@apackdev/clock/deadline-clock`) throws `RangeError` if `wall()` has never returned a finite reading yet. Once a finite reading has been seen, later non-finite or backward readings keep what `now()` last said.
+- **Non-finite `ms` (`NaN`, `±Infinity`), or overflowing stored deadline:** `after` throws `RangeError` and `sleep` rejects with `RangeError` when `ms` is non-finite or the admitted deadline exceeds the profile's upper bound (`monotonic() + ms` overflows to `Infinity` on the two `Number` profiles; the exact `BigInt` sum exceeds `Number.MAX_VALUE` exact units on `@apackdev/clock/exact-clock`).
+- **Initially non-finite `wall()`:** `now()` (and `until()` in `@apackdev/clock/deadline-clock` and `@apackdev/clock/exact-clock`) throws `RangeError` if `wall()` has never returned a finite reading yet. Once a finite reading has been seen, later non-finite or backward readings keep what `now()` last said.
 - **Aborted `signal`:** `sleep` cancels its wait and rejects with `signal.reason`. (If an earlier listener on `signal` suppresses the abort event via `stopImmediatePropagation()`, `sleep` rejects with `signal.reason` when it would have resolved instead of resolving.)
-- **Closed clock:** `after` (and `until` in `deadline-clock`) throws and `sleep` rejects with `ClockClosedError`. Match it structurally by name rather than `instanceof`, so cross-realm and duplicate package loads still match:
+- **Closed clock:** `after` (and `until` in `deadline-clock` and `exact-clock`) throws and `sleep` rejects with `ClockClosedError`. Match it structurally by name rather than `instanceof`, so cross-realm and duplicate package loads still match:
 
 ```ts
 const isClockClosed = (error: unknown): boolean =>
@@ -221,11 +221,11 @@ relies on these four contracts:
 
 ## How it is checked
 
-- **Cross-runtime specs:** unit specs ([tests/clock.spec.ts](tests/clock.spec.ts)), testing driver specs ([tests/testing.spec.ts](tests/testing.spec.ts)), shared conformance, failure stopping-state matrix, independent numerical boundary oracle, and pinned orderings fixture ([tests/conformance.spec.ts](tests/conformance.spec.ts)), and dedicated Web Worker specs ([tests/worker.spec.ts](tests/worker.spec.ts)) run in Node on Linux, macOS, and Windows, and in Chromium, Firefox, and WebKit.
-- **Bounded exhaustive exploration:** [tests/proof.spec.ts](tests/proof.spec.ts) drives `ClockController` directly through every reachable state within finite bounds — up to 3 waits across scheduling, cancelling, suspend/resume, early/late/stale wakeups, and close, and up to 2 waits across multi-step waits and re-entrant callbacks — checking safety at every state and verifying that every non-closed state drains to completion.
-- **Randomized traces with checked sources:** [tests/model.spec.ts](tests/model.spec.ts) runs 400 seeded traces while [tests/contracts.spec.ts](tests/contracts.spec.ts) checks all four source contracts on every call.
-- **Executable complexity & build checks:** [scripts/package-check.mjs](scripts/package-check.mjs) verifies byte-for-byte build reproducibility, emitted size ceilings, `<= 1` armed timer, zero bidirectional cross-queue churn, tombstone-free cancellation, and ordered bulk promotion on `resume()`.
-- **Every mutant is caught:** `npm run mutants` mutates `src/` and fails CI if a single mutant survives.
+- **Cross-runtime specs:** unit, testing driver, conformance, failure stopping-state matrix, independent numerical boundary oracle, rational-certified multi-suspend/continuation/competing-candidate numerical corpus ([tests/support/numerical-corpus.ts](tests/support/numerical-corpus.ts)), pinned `@apackdev/orderings` fixture, cross-variant differential parity ([tests/deadline-clock/differential.spec.ts](tests/deadline-clock/differential.spec.ts)), and dedicated Web Worker specs run across all three variants (`tests/`, `tests/deadline-clock/`, `tests/exact-clock/`) in Node on Linux, macOS, and Windows, and in Chromium, Firefox, and WebKit.
+- **Bounded exhaustive exploration:** [tests/proof.spec.ts](tests/proof.spec.ts) (and its `deadline-clock` and `exact-clock` counterparts) drives `ClockController` directly through every reachable state within finite bounds — up to 3 waits across scheduling, cancelling, suspend/resume, early/late/stale wakeups, and close, and up to 2 waits across multi-step waits and re-entrant callbacks — checking safety at every state and verifying that every non-closed state drains to completion.
+- **Randomized traces with checked sources:** [tests/model.spec.ts](tests/model.spec.ts) (plus the `deadline-clock` and `exact-clock` model suites) runs seeded traces while [tests/contracts.spec.ts](tests/contracts.spec.ts) checks all four source contracts on every call.
+- **Executable complexity & build checks:** [scripts/package-check.mjs](scripts/package-check.mjs) verifies byte-for-byte build reproducibility, emitted size ceilings, `<= 1` armed timer, zero bidirectional cross-queue churn, tombstone-free cancellation, and ordered bulk promotion on `resume()` across compiled variants.
+- **Source-bound mutation testing:** `npm run mutants` mutates `src/` with no blanket suppressions, preserves raw Stryker scores, and runs [scripts/mutation-gate.mjs](scripts/mutation-gate.mjs) against [mutation-equivalents.json](mutation-equivalents.json) to fail CI on any unknown survivor, ignored mutant, incomplete run, or source/ledger drift.
 
 ## What it does not do
 

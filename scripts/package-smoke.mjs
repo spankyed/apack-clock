@@ -123,6 +123,12 @@ const leakedTest: Clock = tc
 const deadlineMinimal: DeadlineClock = { now: () => 0, monotonic: () => 0, after: () => () => {}, until: () => () => {}, sleep: async () => {} }
 const deadlineController = new DeadlineClockController()
 const deadlineHandoff: DeadlineClock = deadlineController.clock
+// @ts-expect-error DeadlineClockController must not be assignable to DeadlineClock.
+const leakedDeadline: DeadlineClock = deadlineController
+// @ts-expect-error Consumer DeadlineClock must not expose host close().
+void deadlineHandoff.close
+// @ts-expect-error Consumer DeadlineClock must not expose host suspend().
+void deadlineHandoff.suspend
 const deadlineCancel: () => void = deadlineHandoff.until(Date.now() + 1_000, () => {})
 deadlineCancel()
 const deadlineOpts: DeadlineClockSleepOptions = {}
@@ -130,9 +136,17 @@ const deadlinePartial: Partial<DeadlineClockSources> = {}
 const deadlineTcOpts: DeadlineTestClockOptions = { wall: 1_000, maxSteps: 100 }
 const deadlineTc = new DeadlineTestClock(deadlineTcOpts)
 const deadlineTestHandoff: DeadlineClock = deadlineTc.clock
+// @ts-expect-error DeadlineTestClock must not be assignable to DeadlineClock.
+const leakedDeadlineTest: DeadlineClock = deadlineTc
 const exactMinimal: ExactClock = { now: () => 0, monotonic: () => 0, after: () => () => {}, until: () => () => {}, sleep: async () => {} }
 const exactController = new ExactClockController()
 const exactHandoff: ExactClock = exactController.clock
+// @ts-expect-error ExactClockController must not be assignable to ExactClock.
+const leakedExact: ExactClock = exactController
+// @ts-expect-error Consumer ExactClock must not expose host close().
+void exactHandoff.close
+// @ts-expect-error Consumer ExactClock must not expose host suspend().
+void exactHandoff.suspend
 const exactCancel: () => void = exactHandoff.until(Date.now() + 1_000, () => {})
 exactCancel()
 const exactOpts: ExactClockSleepOptions = {}
@@ -140,6 +154,8 @@ const exactPartial: Partial<ExactClockSources> = {}
 const exactTcOpts: ExactTestClockOptions = { wall: 1_000, maxSteps: 100 }
 const exactTc = new ExactTestClock(exactTcOpts)
 const exactTestHandoff: ExactClock = exactTc.clock
+// @ts-expect-error ExactTestClock must not be assignable to ExactClock.
+const leakedExactTest: ExactClock = exactTc
 void minimal
 void monoMs
 void leaked
@@ -152,15 +168,19 @@ void leakedTest
 void ClockClosedError
 void MAX_TIMER_MS
 void deadlineMinimal
+void leakedDeadline
 void deadlineOpts
 void deadlinePartial
 void deadlineTestHandoff
+void leakedDeadlineTest
 void DeadlineClockClosedError
 void DEADLINE_MAX_TIMER_MS
 void exactMinimal
+void leakedExact
 void exactOpts
 void exactPartial
 void exactTestHandoff
+void leakedExactTest
 void ExactClockClosedError
 void EXACT_MAX_TIMER_MS
 `)

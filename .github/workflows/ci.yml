@@ -1,7 +1,7 @@
 name: CI
 
 # Every push to master and every pull request runs the suite on Linux, macOS and Windows, plus real Chromium, Firefox,
-# and WebKit browser & Web Worker checks and 100% mutation testing: a clock runs in a window and in Node on all three.
+# and WebKit browser & Web Worker checks and source-bound mutation testing: a clock runs in a window and in Node on all three.
 # A newer push to the same branch or pull request cancels the run before it.
 on:
   push:
@@ -23,7 +23,7 @@ jobs:
       variant: ${{ steps.detect.outputs.variant }}
       mutant_variants: ${{ steps.detect.outputs.mutant_variants }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - id: detect
@@ -50,6 +50,9 @@ jobs:
             run_clock=true
             run_deadline=true
             run_exact=true
+            mutate_clock=true
+            mutate_deadline=true
+            mutate_exact=true
           else
             changed=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")
             echo "Changed files:"
@@ -57,22 +60,38 @@ jobs:
             run_clock=false
             run_deadline=false
             run_exact=false
+            mutate_clock=false
+            mutate_deadline=false
+            mutate_exact=false
             while IFS= read -r file; do
               [ -z "$file" ] && continue
               case "$file" in
                 src/exact-clock/*|tests/exact-clock/*)
                   run_exact=true
+                  mutate_exact=true
                   ;;
                 src/deadline-clock/*|tests/deadline-clock/*)
                   run_deadline=true
+                  mutate_deadline=true
                   ;;
-                src/clock.ts|src/testing.ts|src/index.ts|tests/*.spec.ts)
+                src/clock.ts|src/testing.ts|src/index.ts)
+                  # Default runtime/driver edits also exercise deadline-clock's cross-variant differential parity suite
+                  # without forcing mutation runs on untouched deadline-clock or exact-clock sources.
                   run_clock=true
+                  run_deadline=true
+                  mutate_clock=true
+                  ;;
+                tests/*.spec.ts)
+                  run_clock=true
+                  mutate_clock=true
                   ;;
                 package.json|package-lock.json|tsconfig*.json|vitest*.ts|stryker.config.mjs|mutation-equivalents.json|.github/workflows/*|scripts/*|tests/support/*)
                   run_clock=true
                   run_deadline=true
                   run_exact=true
+                  mutate_clock=true
+                  mutate_deadline=true
+                  mutate_exact=true
                   ;;
               esac
             done <<< "$changed"
@@ -92,13 +111,17 @@ jobs:
           else
             variant="none"
           fi
-          if [ "$variant" = "all" ]; then
-            mutant_variants='["clock","deadline-clock","exact-clock"]'
-          elif [ "$variant" = "none" ]; then
+          mutant_list=()
+          [ "$mutate_clock" = "true" ] && mutant_list+=('"clock"')
+          [ "$mutate_deadline" = "true" ] && mutant_list+=('"deadline-clock"')
+          [ "$mutate_exact" = "true" ] && mutant_list+=('"exact-clock"')
+          if [ "${#mutant_list[@]}" -eq 0 ]; then
             # Non-empty placeholder; the `mutants` job is skipped by `if: needs.changes.outputs.variant != 'none'`.
             mutant_variants='["none"]'
           else
-            mutant_variants="[\"$variant\"]"
+            IFS=,
+            mutant_variants="[${mutant_list[*]}]"
+            unset IFS
           fi
           echo "variant=$variant" | tee -a "$GITHUB_OUTPUT"
           echo "mutant_variants=$mutant_variants" | tee -a "$GITHUB_OUTPUT"
@@ -112,8 +135,8 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-15, windows-2025]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
@@ -144,15 +167,15 @@ jobs:
     if: needs.changes.outputs.variant != 'none'
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
       - run: npm ci
       - id: playwright
         run: echo "version=$(node -p "require('playwright/package.json').version")" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         id: browsers
         with:
           path: ~/Library/Caches/ms-playwright
@@ -175,8 +198,8 @@ jobs:
       matrix:
         variant: ${{ fromJSON(needs.changes.outputs.mutant_variants) }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
@@ -185,7 +208,7 @@ jobs:
           CLOCK_VARIANT: ${{ matrix.variant }}
         run: npm run mutants
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: mutation-report-${{ matrix.variant }}
           path: reports/mutation/
