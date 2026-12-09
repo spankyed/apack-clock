@@ -9,7 +9,7 @@
       "sha256": "03a32762b29dc487f421bbd246942bdb629e6958ea75dd0209d8613e23c723ae"
     },
     "src/deadline-clock/clock.ts": {
-      "sha256": "40ccafb0954f7a79de7daaace8be05abb2a36b0b01594516a677db2efa96c7b7"
+      "sha256": "840d500e750c3ec12a67de1a40fd0251c8d96bf21904541317843f28a365cac8"
     },
     "src/deadline-clock/testing.ts": {
       "sha256": "62f1da4f316506901232eb2937481964f6dc8e2f9ce215dd245d590da57f5b95"
@@ -18,7 +18,7 @@
       "sha256": "3c3453636f9994dddacc7799bbdda3dc077a0cb41a6e0fa0a00c499128d3a6b8"
     },
     "src/exact-clock/clock.ts": {
-      "sha256": "c98a8a8a8d86410e21dff986bb813b9b80ddfda87bb9dfca56f05ce2b6ec218d"
+      "sha256": "531a3f95a636bd8d652ad34558f37bedc68d1e952635a59abcf8f4eaca760f7d"
     },
     "src/exact-clock/testing.ts": {
       "sha256": "96f37bef8b7a9dde42ec9785b4b23f0d93a698ae0fb8b0bd33950e25a2ba7bac"

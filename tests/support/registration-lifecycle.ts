@@ -726,7 +726,48 @@ export const defineDeadlineRegistrationLifecycleTests = (
         host2.clock.until(1_050, () => {})
         expect(monoReads).toBe(1)
         expect(wallReads).toBe(1)
+        // resume() with waiting deadlines reads monotonic once and wall once (no redundant re-read in arm()), even when wall reads NaN.
+        host2.suspend()
+        monoReads = 0
+        wallReads = 0
+        host2.resume()
+        expect(monoReads).toBe(1)
+        expect(wallReads).toBe(1)
         host2.close()
+
+        // resume() with waiting deadlines and a NaN wall reading still performs exactly one wall read (reused in arm()).
+        let nanMonoReads = 0
+        let nanWallReads = 0
+        let nanWall = 1_000
+        const host3 = createController({
+          monotonic: () => { nanMonoReads++; return 0 },
+          wall: () => { nanWallReads++; return nanWall },
+          turn: () => {},
+          timer: () => () => {},
+        })
+        host3.clock.until(1_050, () => {})
+        host3.suspend()
+        nanWall = Number.NaN
+        nanMonoReads = 0
+        nanWallReads = 0
+        host3.resume()
+        expect(nanMonoReads).toBe(1)
+        expect(nanWallReads).toBe(1)
+        host3.close()
+
+        // resume() with NO waiting deadlines reads wall 0 times and does not throw even when wall has never been finite.
+        let noDeadlineWallReads = 0
+        const host4 = createController({
+          monotonic: () => 0,
+          wall: () => { noDeadlineWallReads++; return Number.NaN },
+          turn: () => {},
+          timer: () => () => {},
+        })
+        host4.clock.after(20, () => {})
+        host4.suspend()
+        host4.resume()
+        expect(noDeadlineWallReads).toBe(0)
+        host4.close()
       }
 
       // 2. External disarm() advancing monotonic or wall WITHOUT calling any controller method (`rearm === false`) still invalidates snapshots.
@@ -942,6 +983,39 @@ export const defineDeadlineRegistrationLifecycleTests = (
       expect(() => throwHost.suspend()).toThrow('cancel-boom')
       expect(throwHost.waiting()).toBe(2)
       throwHost.close()
+    })
+
+    it('observes wall unconditionally on reentrant resume() inside a running callback without inline dispatch', () => {
+      let wall = 0
+      const turns: Array<() => void> = []
+      const seen: string[] = []
+      const host = createController({
+        monotonic: () => 0,
+        wall: () => wall,
+        turn: (run) => { turns.push(run) },
+        timer: () => () => {},
+      })
+      host.clock.until(100, () => { seen.push('deadline') })
+      host.clock.after(0, () => {
+        seen.push('cb-start')
+        host.suspend()
+        wall = 200
+        host.resume()
+        wall = 0
+        // Deadline is admitted on resume() but never dispatched inline while the callback is running.
+        expect(seen).toEqual(['cb-start'])
+        seen.push('cb-end')
+      })
+      expect(turns.length).toBe(1)
+      turns.shift()!()
+      expect(seen).toEqual(['cb-start', 'cb-end'])
+      expect(host.clock.now()).toBe(200)
+      // Callback finally block arms a turn for the deadline admitted during reentrant resume().
+      expect(turns.length).toBe(1)
+      turns.shift()!()
+      expect(seen).toEqual(['cb-start', 'cb-end', 'deadline'])
+      expect(host.waiting()).toBe(0)
+      host.close()
     })
   })
 }

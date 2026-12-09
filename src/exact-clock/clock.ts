@@ -682,7 +682,9 @@ export class ClockController {
       if (suspended === undefined) return
       const raw = readMono()
       finishSuspend(suspended, raw)
-      arm(raw)
+      // Observe wall unconditionally when deadlines wait (matching `suspend()`), independent of queued turns or running callbacks.
+      const wall = deadlines.length > 0 ? look(raw) : undefined
+      arm(raw, wall)
     }
     this.close = close
     clockInternals.set(this, {
