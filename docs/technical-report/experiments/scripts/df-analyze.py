@@ -1,7 +1,7 @@
 """Produce focused, mechanically selected tables after D/F aggregation. No new experiments."""
 from pathlib import Path
 import argparse,json
-p=argparse.ArgumentParser();p.add_argument('report_root');a=p.parse_args();root=Path(a.report_root)
+p=argparse.ArgumentParser();p.add_argument('report_root');p.add_argument('--out',type=Path,default=None,help='Output Markdown path (default: <report_root>/research/d-f-results.md)');a=p.parse_args();root=Path(a.report_root)
 d=json.loads((root/'evidence/D/backlog-summary.json').read_text())['rows'];fdata=json.loads((root/'evidence/F/costs-summary.json').read_text());f={r['id']:r for r in fdata['rows']}
 def med(r):return r['process_median_summary_ms']['median']
 def cell(r):
@@ -38,4 +38,4 @@ for r in fdata['retained']:
  b=r['bytes_per_element'];total=r['retained_bytes']['median']/2**20
  lines.append(f"| {r['kind']} | {r['condition']} | {b['median']:.1f} [{b['min']:.1f}, {b['max']:.1f}] | {total:.3f} |")
 lines+=['','Array layout, queue capacity, entry shape, and exact integer representation are included in these retained-heap deltas. They are not allocation rates or portable per-object sizes.','', 'Full raw evidence: `evidence/D/backlog-process-*.json`, `evidence/D/backlog-summary.json`, `evidence/F/costs-process-*.json`, `evidence/F/retained-*.json`, `evidence/F/costs-summary.json`. The command ledger and script hashes are under `evidence/df-*`.','']
-(root/'research/d-f-results.md').write_text('\n'.join(lines));print(root/'research/d-f-results.md')
+out_path=(a.out if a.out is not None else root/'research/d-f-results.md').resolve();out_path.parent.mkdir(parents=True,exist_ok=True);out_path.write_text('\n'.join(lines));print(out_path)

@@ -15,9 +15,10 @@ const clockProfiles=await Promise.all([
 const {replay}=await import(pathToFileURL(path.join(orderingsRoot,'src/index.ts')));
 const sinonRoot=process.env.SINON_ROOT??fileURLToPath(new URL('../../report-work/priorart/sinon-15.5.0/',import.meta.url));
 const {default:FakeTimers}=await import(pathToFileURL(path.join(sinonRoot,'node_modules/@sinonjs/fake-timers/src/fake-timers-src.js')));
-const out=fileURLToPath(new URL('../evidence/E/',import.meta.url));
+const out=path.resolve(process.env.APACK_E_OUT??fileURLToPath(new URL('../results/baseline/evidence/E',import.meta.url)));
+const descriptorPath=path.resolve(process.env.APACK_E_DESCRIPTOR??path.join(out,'contract-descriptor.md'));
 const hash=p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
-const descriptorHash=hash(out+'contract-descriptor.md');
+const descriptorHash=hash(descriptorPath);
 const seedBase=0x5eeda11;
 function program(seed) {
  let s=(seed+seedBase)>>>0;const rand=n=>{s^=s<<13;s^=s>>>17;s^=s<<5;return(s>>>0)%n};
@@ -97,5 +98,6 @@ for(const value of [NaN,Infinity,2**31,.5]){
 // not a held-out or statistically valid estimate of defect-detection effectiveness.
 const faultCalibration={};for(const fault of ['reverse-ties','ignore-cancellation','omit-children']){const failed=plans.filter(p=>JSON.stringify(reference(p,fault))!==JSON.stringify(reference(p)));assert(failed.length);faultCalibration[fault]={programsDetecting:failed.length,firstSeed:failed[0].seed};}
 const result={environment:{node:process.version,v8:process.versions.v8,platform:process.platform},pins:{clock:'eaf482aba9478f06b5d1dfe776031f4682aa3807',orderings:'625ed74e77a7a8bb56bd87fdca8a1590a1be3f64',sinonVersion:'15.5.0',sinonCommit:'98201ac58e7ee89b7d0bb2c6617c4ec711f64db9'},descriptorSha256:descriptorHash,scriptSha256:hash(fileURLToPath(import.meta.url)),seedBase,coverage,runs,endpoint,characterize,wall,admissions,faultCalibration,scope:'640 implementation/program executions; exact common bounded arithmetic only; no external-library defect claimed; model-fault calibration is not a held-out effectiveness study.'};
-fs.writeFileSync(out+'transfer-results.json',JSON.stringify(result,null,2)+'\n');
+fs.mkdirSync(out,{recursive:true});
+fs.writeFileSync(path.join(out,'transfer-results.json'),JSON.stringify(result,null,2)+'\n');
 console.log(JSON.stringify({coverage,implementationRuns:runs.length*5,characterize,wall,admissions,faultCalibration},null,2));

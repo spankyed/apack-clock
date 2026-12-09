@@ -2,7 +2,7 @@
 
 Executable study runners, independent oracles, figure/analysis scripts, and the canonical Experiment C application harness for [`../report.pdf`](../report.pdf) (v3.5).
 
-New reruns default to writing under `results/` (gitignored except `.gitkeep`), keeping committed code and reference evidence separate. All 298 recorded evidence files and 39 independent audit records belong to the v3.5 reproducibility archive (`apack-clock-report-v3.5-reproducibility.zip`, SHA-256 `e257898ae12aa258bd77ed46b94e0594797cac33fb138f70837dae93b6bf5195`; final release publication pending conclusion of report edits).
+New reruns default to writing under `results/` (gitignored except `.gitkeep`), keeping committed code and reference evidence separate. All 298 recorded evidence files and 39 independent audit records belong to the v3.5 reproducibility archive ([`report-v3.5`](https://github.com/spankyed/apack-clock/releases/tag/report-v3.5) — [`apack-clock-report-v3.5-reproducibility.zip`](https://github.com/spankyed/apack-clock/releases/download/report-v3.5/apack-clock-report-v3.5-reproducibility.zip), SHA-256 `e257898ae12aa258bd77ed46b94e0594797cac33fb138f70837dae93b6bf5195`).
 
 ## Study index
 

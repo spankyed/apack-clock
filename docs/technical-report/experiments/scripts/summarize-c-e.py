@@ -11,7 +11,13 @@ parser.add_argument(
     default=Path(__file__).resolve().parents[1] / "results",
     help="Root directory containing evidence/C/evidence.json and evidence/E/transfer-results.json (e.g. unpacked report-v3.5 archive or experiments/results).",
 )
-ROOT = parser.parse_args().root.resolve()
+parser.add_argument(
+    "--check",
+    action="store_true",
+    help="Read-only verification mode: assert invariants and verify existing summary JSON files without writing.",
+)
+ARGS = parser.parse_args()
+ROOT = ARGS.root.resolve()
 
 
 def read(path):
@@ -19,6 +25,9 @@ def read(path):
 
 
 def write(path, value):
+    if ARGS.check:
+        assert read(path) == value, f"Recorded {path} differs from recomputed summary"
+        return
     (ROOT / path).write_text(json.dumps(value, indent=2) + "\n")
 
 

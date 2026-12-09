@@ -350,8 +350,8 @@ const manifest = {
   study: 'resumption-observation-policy',
   sources,
   environment: { node: process.version, v8: process.versions.v8, platform: process.platform, arch: process.arch, kernel: os.release() },
-  command: 'node scripts/r-resumption-observations.mjs BEFORE_CHECKOUT AFTER_CHECKOUT evidence/R',
-  script: { path: 'scripts/r-resumption-observations.mjs', sha256: hash(scriptBytes) },
+  command: 'node experiments/scripts/r-resumption-observations.mjs BEFORE_CHECKOUT AFTER_CHECKOUT experiments/results/R',
+  script: { path: 'experiments/scripts/r-resumption-observations.mjs', sha256: hash(scriptBytes) },
   outputs: { 'results.json': { sha256: hash(resultsText) }, 'summary.json': { sha256: hash(`${JSON.stringify(summary, null, 2)}\n`) } },
   design: {
     profileCount: 2, serviceStateCount: 4, wallHistoryCount: 3, policyCount: 2,

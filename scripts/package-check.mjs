@@ -1,5 +1,5 @@
 // Build reproducibility, emitted size ceilings, and deterministic complexity/resource checks on the compiled package:
-//   1. Snapshots `dist/`, rebuilds `dist/` cleanly from scratch, and asserts every emitted file matches byte-for-byte.
+//   1. Performs two clean builds of `dist/` from scratch and asserts every emitted file matches byte-for-byte.
 //   2. Records and bounds raw and gzipped sizes of default, deadline-clock, and exact-clock runtime and testing entries.
 //   3. Runs deterministic black-box resource/operation-count checks across all three compiled variants:
 //      - At most 1 armed host timer across 1,000 non-head asks and cancels (`O(1)` head stability).
@@ -30,10 +30,14 @@ const snapshot = () => new Map(
   walk(distDir).sort().map((name) => [name, sha256(fs.readFileSync(path.join(distDir, name)))]),
 )
 
-const first = snapshot()
-fs.rmSync(distDir, { recursive: true, force: true })
-execFileSync(process.execPath, [tsc, '-p', 'tsconfig.build.json'], { cwd: root, stdio: 'inherit' })
-const second = snapshot()
+const cleanBuild = () => {
+  fs.rmSync(distDir, { recursive: true, force: true })
+  execFileSync(process.execPath, [tsc, '-p', 'tsconfig.build.json'], { cwd: root, stdio: 'inherit' })
+  return snapshot()
+}
+
+const first = cleanBuild()
+const second = cleanBuild()
 
 if (JSON.stringify([...first.keys()]) !== JSON.stringify([...second.keys()])) {
   throw new Error(`Non-deterministic build file list: ${[...first.keys()].join(',')} vs ${[...second.keys()].join(',')}`)

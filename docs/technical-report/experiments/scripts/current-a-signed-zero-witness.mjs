@@ -1,6 +1,6 @@
 // v3.5 functional refresh. Method unchanged; target revision explicitly updated.
 // Bounded proof-domain witness: three ordinary Number-source controllers.
-// node scripts/a-signed-zero-witness.mjs CHECKOUT OUTPUT_JSON
+// node experiments/scripts/current-a-signed-zero-witness.mjs CHECKOUT OUTPUT_JSON
 // No timers are dispatched, globals patched, or source files modified.
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';

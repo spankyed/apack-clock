@@ -8,7 +8,7 @@ All maintained experiment entry points write new outputs beneath [`experiments/r
 
 - **Runtime:** Node `>= 24.12.0` (native TypeScript stripping; recorded independent Linux runs used Node `v24.22.3` / V8 `13.6.233.17-node.63`; supplied macOS verification used Node `v24.16.0`), Python `>= 3.12` (standard library for oracles/wrappers).
 - **Report build:** Pandoc (with citeproc) and Tectonic or XeLaTeX; figure regeneration additionally requires Matplotlib and NumPy.
-- **Reference evidence archive:** Unpack the verified v3.5 reproducibility package `apack-clock-report-v3.5-reproducibility.zip` (`SHA-256: e257898ae12aa258bd77ed46b94e0594797cac33fb138f70837dae93b6bf5195`; release publication pending final report wrap-up) to `/absolute/report-v3.5-archive/apack-clock-report-v3.5`.
+- **Reference evidence archive:** Download and unpack [`apack-clock-report-v3.5-reproducibility.zip`](https://github.com/spankyed/apack-clock/releases/download/report-v3.5/apack-clock-report-v3.5-reproducibility.zip) from release [`report-v3.5`](https://github.com/spankyed/apack-clock/releases/tag/report-v3.5) (`SHA-256: e257898ae12aa258bd77ed46b94e0594797cac33fb138f70837dae93b6bf5195`) to `/absolute/report-v3.5-archive/apack-clock-report-v3.5`.
 
 | Role | Commit / version |
 |---|---|
@@ -122,15 +122,17 @@ Install isolated Sinon dependencies in a separate directory using `evidence/E/si
 APACK_CLOCK_ROOT=/absolute/clock-baseline \
 APACK_ORDERINGS_ROOT=/absolute/orderings \
 SINON_ROOT=/absolute/sinon-dependencies \
-  node docs/technical-report/experiments/scripts/e-transfer-conformance.mjs \
-  > docs/technical-report/experiments/results/baseline/evidence/E/transfer-results.json
+APACK_E_DESCRIPTOR=/absolute/report-v3.5-archive/apack-clock-report-v3.5/evidence/E/contract-descriptor.md \
+APACK_E_OUT=docs/technical-report/experiments/results/baseline/evidence/E \
+  node docs/technical-report/experiments/scripts/e-transfer-conformance.mjs
 ```
 
-Validate recorded C/E summaries against either the unpacked archive or a rerun directory:
+Validate recorded C/E summaries read-only against the unpacked archive (omit `--check` to regenerate summary JSON files inside a fresh rerun directory):
 
 ```sh
 python3 docs/technical-report/experiments/scripts/summarize-c-e.py \
-  --root /absolute/report-v3.5-archive/apack-clock-report-v3.5
+  --root /absolute/report-v3.5-archive/apack-clock-report-v3.5 \
+  --check
 ```
 
 ### Studies D1, D2, and F (host timer plans, promotion backlogs, representation costs)
@@ -148,7 +150,7 @@ python3 docs/technical-report/experiments/scripts/df-analyze.py \
   docs/technical-report/experiments/results/df
 ```
 
-To recompute summary tables from the archived D2/F process files without rerunning benchmarks, pass `--summarize-only` or point `df-analyze.py` at the unpacked archive root. Historical v2 numerical corpora (`baseline-v2/`) and earlier intermediate mutation/suppression audit scripts remain preserved in the unpacked `report-v3.5` archive with their own `REPRODUCING-ARCHIVED.md`.
+To recompute summary tables from the archived D2/F process files without mutating the unpacked archive, pass `--out` to `df-analyze.py` (for example `--out docs/technical-report/experiments/results/df/d-f-results.md`). Historical v2 numerical corpora (`baseline-v2/`) and earlier intermediate mutation/suppression audit scripts remain preserved in the unpacked `report-v3.5` archive with their own `REPRODUCING-ARCHIVED.md`.
 
 ## 6. Building the report from `manuscript.md`
 
