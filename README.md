@@ -246,7 +246,7 @@ Each `master` commit whose CI passed also gets a GitHub prerelease, `pkg-<commit
 `SHA256SUMS`:
 
 ```json
-"@apackdev/clock": "https://github.com/spankyed/apack-clock/releases/download/pkg-<commit>/apackdev-clock-0.1.0.tgz"
+"@apackdev/clock": "https://github.com/spankyed/apack-clock/releases/download/pkg-<commit>/apackdev-clock-1.0.0.tgz"
 ```
 
 ## License
