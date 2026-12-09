@@ -134,6 +134,10 @@ function executeCase(ClockController, policy, profile, service, history, { withP
     for (const e of wallReads) assert.equal(e.value, peakWall);
     assert.equal(callbacks.length, callbackCountBefore, `${id}: callback ran during resume`);
     assert.equal(host.waiting(), expectedWaiting, `${id}: resumption changed entry count before dispatch`);
+    const expectedTurnsAtReturn = service === 'running-callback' ? 0 : (service === 'idle' ? (peakWall >= 100 ? 1 : 0) : 1);
+    const expectedTimersAtReturn = service === 'idle' && peakWall < 100 ? 1 : 0;
+    assert.equal(turns.length, expectedTurnsAtReturn, `${id}: unexpected queued turn count at resume return`);
+    assert.equal(timers.size, expectedTimersAtReturn, `${id}: unexpected live timer count at resume return`);
     checkpoint = {
       resumeWallReads: wallReads.map(({ sequence, value, phase }) => ({ sequence, value, phase })),
       callbackIdsBeforeReturn: [...callbacks],
@@ -410,11 +414,13 @@ const hasCrossingPreReturnAdmission = (e) => {
 };
 const satisfiesReadAndAdmitCheckpoint = (e) => {
   if (e.checkpoint.resumeWallReads.length === 0) return false;
+  if (e.checkpoint.callbackIdsBeforeReturn.length !== (e.service === 'running-callback' ? 1 : 0)) return false;
   const deadlineIdx = e.outcome.callbackIds.indexOf('deadline');
   const postWaitIdx = e.outcome.callbackIds.indexOf('post-wait');
-  if (isCrossingHistory(e.history)) return deadlineIdx !== -1 && postWaitIdx !== -1 && deadlineIdx < postWaitIdx;
-  if (e.history === 'post-return-crossing') return postWaitIdx !== -1 && deadlineIdx !== -1 && postWaitIdx < deadlineIdx;
-  return deadlineIdx === -1 && postWaitIdx !== -1;
+  if (isCrossingHistory(e.history)) return deadlineIdx !== -1 && postWaitIdx !== -1 && deadlineIdx < postWaitIdx && e.outcome.waiting === 0;
+  if (e.history === 'post-return-crossing') return postWaitIdx !== -1 && deadlineIdx !== -1 && postWaitIdx < deadlineIdx && e.outcome.waiting === 0;
+  if (e.history === 'below-target') return deadlineIdx === -1 && postWaitIdx !== -1 && e.outcome.waiting === 1;
+  return false;
 };
 
 const admissionCheckpointCalibration = {
