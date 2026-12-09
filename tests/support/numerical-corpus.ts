@@ -1451,7 +1451,7 @@ export const COMPETING_WALL_DURATION_CORPUS: readonly CorpusHistory[] = [
   {
     id: 'competing-zero-span-resume-while-turning',
     regime: 'ordinary-fractional',
-    // Under Option A, `resume()` observes wall unconditionally when deadlines wait, even while a turn is already
+    // `resume()` observes wall unconditionally when unresolved deadlines exist, even while a turn is already
     // queued (`turning === true`), so the transient wall=200 crossing admits `D` behind `W` before wall resets to 0.
     initialWall: 0,
     ops: [
@@ -1971,8 +1971,8 @@ export const defineCoupledObservationTests = (
         controller.clock.after(0, () => { seen.push('W') })
         synced = applyRecordedObservations(oracle, observedWalls, synced)
 
-        // 2. Zero-span suspend, jump wall to 200, resume while turning===true: Option A observes wall=200 once on
-        //    resume() and admits D behind W before rawWall resets to 0.
+        // 2. Zero-span suspend, jump wall to 200, resume while turning===true: resume() observes wall=200 once and
+        //    admits D behind W before rawWall resets to 0.
         controller.suspend()
         synced = applyRecordedObservations(oracle, observedWalls, synced)
         rawWall = 200

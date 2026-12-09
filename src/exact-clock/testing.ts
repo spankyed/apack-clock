@@ -41,7 +41,7 @@ export class TestClock {
   readonly waiting: () => number
   /** Suspends counting: elapsed virtual time until `resume()` is not counted against a wait, and nothing runs. */
   readonly suspend: () => void
-  /** Resumes counting from the current virtual monotonic timestamp; a deadline the virtual time of day has passed is due. */
+  /** Resumes counting from the current virtual monotonic timestamp; when unresolved wall deadlines exist, observes virtual wall time and admits reached deadlines before returning (dispatch remains deferred). */
   readonly resume: () => void
   /** Closes the underlying clock and releases the driver's microtask barrier channel. */
   readonly close: () => void

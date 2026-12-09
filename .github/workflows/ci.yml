@@ -217,7 +217,7 @@ jobs:
 
   # The one check a release waits on: every job above passed (or was skipped cleanly on docs-only changes).
   ci-pass:
-    if: always()
+    if: ${{ !cancelled() && !contains(needs.*.result, 'cancelled') }}
     needs: [changes, suite, browser, mutants]
     runs-on: ubuntu-24.04
     steps:
