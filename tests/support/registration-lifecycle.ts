@@ -1137,6 +1137,94 @@ export const defineDeadlineRegistrationLifecycleTests = (
       expect(host.waiting()).toBe(0)
       host.close()
     })
+
+    it('preserves resumption wall observation and post-cancel fresh reconciliation during suspend() cancel() reentry with at most one live timer', () => {
+      // Case A: Option A preserved — wall = 200; resume(); wall = 0 inside cancel() still admits until(100) synchronously on resume() with maxLive === 1.
+      {
+        let wall = 0
+        let nextId = 0
+        const live = new Set<number>()
+        let maxLive = 0
+        const turns: Array<() => void> = []
+        const seen: string[] = []
+        let host!: DeadlineVariantClockController
+        host = createController({
+          monotonic: () => 0,
+          wall: () => wall,
+          turn: (run) => { turns.push(run) },
+          timer: () => {
+            const id = ++nextId
+            live.add(id)
+            maxLive = Math.max(maxLive, live.size)
+            let cancelled = false
+            return () => {
+              if (cancelled) return
+              cancelled = true
+              if (id === 1) {
+                wall = 200
+                host.resume()
+                wall = 0
+              }
+              live.delete(id)
+            }
+          },
+        })
+        host.clock.until(100, () => { seen.push('deadline') })
+        host.suspend()
+        expect(maxLive).toBe(1)
+        expect([...live]).toEqual([])
+        expect(seen).toEqual([])
+        expect(turns.length).toBe(1)
+        expect(host.clock.now()).toBe(200)
+        turns.shift()!()
+        expect(seen).toEqual(['deadline'])
+        expect(host.waiting()).toBe(0)
+        host.close()
+      }
+
+      // Case B: Fresh post-cancel reconciliation — wall = 50; resume(); wall = 200 inside cancel() sees 200 after cancellation finishes and admits until(100) with maxLive === 1.
+      {
+        let wall = 0
+        let nextId = 0
+        const live = new Set<number>()
+        let maxLive = 0
+        const turns: Array<() => void> = []
+        const seen: string[] = []
+        let host!: DeadlineVariantClockController
+        host = createController({
+          monotonic: () => 0,
+          wall: () => wall,
+          turn: (run) => { turns.push(run) },
+          timer: () => {
+            const id = ++nextId
+            live.add(id)
+            maxLive = Math.max(maxLive, live.size)
+            let cancelled = false
+            return () => {
+              if (cancelled) return
+              cancelled = true
+              if (id === 1) {
+                wall = 50
+                host.resume()
+                wall = 200
+              }
+              live.delete(id)
+            }
+          },
+        })
+        host.clock.until(100, () => { seen.push('deadline') })
+        host.suspend()
+        expect(maxLive).toBe(1)
+        expect([...live]).toEqual([])
+        expect(seen).toEqual([])
+        expect(turns.length).toBe(1)
+        expect(host.clock.now()).toBe(200)
+        turns.shift()!()
+        expect(seen).toEqual(['deadline'])
+        expect(host.waiting()).toBe(0)
+        host.close()
+      }
+    })
   })
 }
 
