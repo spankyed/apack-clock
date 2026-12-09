@@ -2,7 +2,7 @@
 
 **Status:** Evaluated fast-path candidates declined; further caching, representation redesign, and batched promotion deferred.
 
-**Evidence:** Original decision dated 8 December 2026, with measurements at [eaf482a](https://github.com/spankyed/apack-clock/commit/eaf482aba9478f06b5d1dfe776031f4682aa3807). Contract and implementation review updated on 9 December 2026 against [b2f3370](https://github.com/spankyed/apack-clock/commit/b2f3370f111ad654b6e7b1ed48cc4b0a9fb06098). The historical measurements retain their original attribution.
+**Evidence:** Original decision dated 8 December 2026, with measurements at [eaf482a](https://github.com/spankyed/apack-clock/commit/eaf482aba9478f06b5d1dfe776031f4682aa3807). Contract and implementation review updated on 9 December 2026 against [8b1cd9a](https://github.com/spankyed/apack-clock/commit/8b1cd9afeca68251b04bd77aab4e233125f8d2ab). The historical measurements retain their original attribution.
 
 **Principle:** apack-clock prioritizes simplicity, explicit temporal contracts, and independently checked conformance. Additional complexity must demonstrate a useful benefit while preserving the specified behavior. Rejecting a particular prototype does not rule out a better implementation of the same contract.
 
@@ -44,7 +44,7 @@ A representative test workload should establish a useful benefit. A replacement 
 
 ### Existing implementation
 
-The exact profile already uses a bit-length calculation that avoids allocating a binary string, a cached exact embedding of retained wall time, and source snapshots reused during reconciliation. This decision concerns further optimization. See the reviewed [exact arithmetic helpers](https://github.com/spankyed/apack-clock/blob/b2f3370f111ad654b6e7b1ed48cc4b0a9fb06098/src/exact-clock/exact.ts) and [controller](https://github.com/spankyed/apack-clock/blob/b2f3370f111ad654b6e7b1ed48cc4b0a9fb06098/src/exact-clock/clock.ts).
+The exact profile already uses a bit-length calculation that avoids allocating a binary string, a cached exact embedding of retained wall time, and source snapshots reused during reconciliation. This decision concerns further optimization. See the reviewed [exact arithmetic helpers](https://github.com/spankyed/apack-clock/blob/8b1cd9afeca68251b04bd77aab4e233125f8d2ab/src/exact-clock/exact.ts) and [controller](https://github.com/spankyed/apack-clock/blob/8b1cd9afeca68251b04bd77aab4e233125f8d2ab/src/exact-clock/clock.ts).
 
 Experiment F identifies observation, conversion, and retention costs in its recorded workloads and environment. Those results motivate possible improvements; they do not establish a universal cost for exact semantics.
 
@@ -66,7 +66,7 @@ A representative application, simulation, or test workload should demonstrate a 
 
 Both deadline-capable profiles currently promote reached wall deadlines eagerly. Under the [temporal contract](../temporal-contract.md), an open controller that actually resumes with unresolved wall deadlines observes wall time and admits reached deadlines before returning, even when a turn is queued or a callback is running. Callback dispatch remains deferred.
 
-The historical D2 fixture with 32,768 pending entries and 32,767 reached wall targets recorded median `resume()` times of 7.019 ms for `deadline-clock` and 21.346 ms for `exact-clock`. These are medians of three process medians at the original revision and Node/V8 environment. They establish no latency bound and were not recollected for the revised resumption checkpoint or its queued-turn and running-callback cases. The report retains their scope in [Section 12.2](https://github.com/spankyed/apack-clock/blob/b2f3370f111ad654b6e7b1ed48cc4b0a9fb06098/docs/technical-report/report.md#122-synchronous-promotion-backlogs).
+The historical D2 fixture with 32,768 pending entries and 32,767 reached wall targets recorded median `resume()` times of 7.019 ms for `deadline-clock` and 21.346 ms for `exact-clock`. These are medians of three process medians at the original revision and Node/V8 environment. They establish no latency bound and were not recollected for the revised resumption checkpoint or its queued-turn and running-callback cases. The report retains their scope in [Section 12.2](../technical-report/report.md#122-synchronous-promotion-backlogs).
 
 ### Why a replacement is deferred
 
