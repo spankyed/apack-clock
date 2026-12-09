@@ -1,6 +1,5 @@
 import * as assert from 'node:assert/strict'
 import * as fs from 'node:fs'
-import * as path from 'node:path'
 import { describe, it } from 'node:test'
 import { DEFAULT_POLICY, runReliableRequest, type TraceEvent } from './consumer.ts'
 import { CLOCK_PROFILES, DEFAULT_EVIDENCE_OUT, checkConsumerCleanup, makeManualTransport, runAllExperimentC } from './run-experiment-c.ts'

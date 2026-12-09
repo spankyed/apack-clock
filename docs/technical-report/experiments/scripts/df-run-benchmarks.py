@@ -1,11 +1,11 @@
 """Sequential fresh-process D2/F collection and transparent aggregation.
 
-python df-run-benchmarks.py CHECKOUT REPORT_ROOT [--summarize-only]
+python3 experiments/scripts/df-run-benchmarks.py CHECKOUT REPORT_ROOT [--summarize-only]
 Run only in the explicitly coordinated quiet experiment window. It does not
 claim an otherwise dedicated host or statistically independent CPU samples.
 """
 from pathlib import Path
-import argparse, json, subprocess, statistics, hashlib, datetime, sys
+import argparse, json, subprocess, statistics, hashlib, datetime
 p=argparse.ArgumentParser();p.add_argument('checkout');p.add_argument('output_root');p.add_argument('--summarize-only',action='store_true');a=p.parse_args()
 repo=Path(a.checkout).resolve();root=Path(a.output_root).resolve();scripts=Path(__file__).resolve().parent;D=root/'evidence'/'D';F=root/'evidence'/'F'
 for d in [D,F,D/'logs',F/'logs']:d.mkdir(parents=True,exist_ok=True)

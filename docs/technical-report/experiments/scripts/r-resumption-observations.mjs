@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * Paired observation-policy study for the apack-clock technical report.
  *
@@ -19,7 +18,7 @@ import os from 'node:os';
 
 const [beforeArg, afterArg, outputArg] = process.argv.slice(2);
 assert(beforeArg && afterArg && outputArg,
-  'Usage: node r-resumption-observations.mjs BEFORE_CHECKOUT AFTER_CHECKOUT OUTPUT_DIRECTORY');
+  'Usage: node experiments/scripts/r-resumption-observations.mjs BEFORE_CHECKOUT AFTER_CHECKOUT OUTPUT_DIRECTORY');
 const roots = { before: resolve(beforeArg), after: resolve(afterArg) };
 const out = resolve(outputArg);
 const revisions = {

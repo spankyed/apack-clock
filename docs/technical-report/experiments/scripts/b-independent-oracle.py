@@ -1,6 +1,6 @@
 """Independent exact-rational validation of experiments A/B.
 
-python b-independent-oracle.py V3_ROOT [V2_ROOT]
+python3 experiments/scripts/b-independent-oracle.py V3_ROOT [V2_ROOT]
 
 No production arithmetic helper is imported. Float observations are rounded by
 Python's correctly rounded Fraction->float conversion; predecessor certificates

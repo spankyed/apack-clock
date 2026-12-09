@@ -5,18 +5,20 @@ import crypto from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
-const clockRoot=process.env.APACK_CLOCK_ROOT??fileURLToPath(new URL('../../report-work/v3-current/',import.meta.url));
-const orderingsRoot=process.env.APACK_ORDERINGS_ROOT??fileURLToPath(new URL('../../report-work/c-revision-orderings/',import.meta.url));
+const requireEnv=name=>{const v=process.env[name];if(!v)throw new Error(`Missing required environment variable ${name}. Set APACK_CLOCK_ROOT, APACK_ORDERINGS_ROOT, SINON_ROOT, and APACK_E_DESCRIPTOR (optional: APACK_E_OUT).`);return path.resolve(v)};
+const clockRoot=requireEnv('APACK_CLOCK_ROOT');
+const orderingsRoot=requireEnv('APACK_ORDERINGS_ROOT');
 const clockProfiles=await Promise.all([
  ['@apackdev/clock','src/testing.ts'],
  ['@apackdev/clock/deadline-clock','src/deadline-clock/testing.ts'],
  ['@apackdev/clock/exact-clock','src/exact-clock/testing.ts'],
 ].map(async([name,entry])=>[name,(await import(pathToFileURL(path.join(clockRoot,entry)))).TestClock]));
 const {replay}=await import(pathToFileURL(path.join(orderingsRoot,'src/index.ts')));
-const sinonRoot=process.env.SINON_ROOT??fileURLToPath(new URL('../../report-work/priorart/sinon-15.5.0/',import.meta.url));
+const sinonRoot=requireEnv('SINON_ROOT');
 const {default:FakeTimers}=await import(pathToFileURL(path.join(sinonRoot,'node_modules/@sinonjs/fake-timers/src/fake-timers-src.js')));
 const out=path.resolve(process.env.APACK_E_OUT??fileURLToPath(new URL('../results/baseline/evidence/E',import.meta.url)));
 const descriptorPath=path.resolve(process.env.APACK_E_DESCRIPTOR??path.join(out,'contract-descriptor.md'));
+if(!fs.existsSync(descriptorPath))throw new Error(`Missing Study E contract descriptor at ${descriptorPath}; set APACK_E_DESCRIPTOR to the archived evidence/E/contract-descriptor.md.`);
 const hash=p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
 const descriptorHash=hash(descriptorPath);
 const seedBase=0x5eeda11;
