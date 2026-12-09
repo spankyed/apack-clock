@@ -81,7 +81,7 @@ async function runSingleAttempt(
   const onOuterAbort = (): void => {
     if (signal!.aborted) timerAborter.abort(signal!.reason)
   }
-  signal?.addEventListener('abort', onOuterAbort, { once: true })
+  signal?.addEventListener('abort', onOuterAbort)
   if (signal?.aborted) {
     timerAborter.abort(signal.reason)
   }
@@ -278,20 +278,21 @@ export async function runWithWallDeadline<T>(
 ): Promise<T> {
   const aborter = new AbortController()
   const onOuter = (): void => { if (options.signal!.aborted) aborter.abort(options.signal!.reason) }
-  if (options.signal?.aborted) {
-    aborter.abort(options.signal.reason)
-  } else {
-    options.signal?.addEventListener('abort', onOuter, { once: true })
-    if (options.signal?.aborted) aborter.abort(options.signal.reason)
-  }
-  const cancelUntil = clock.until(wallDeadline, () => {
-    options.onEvent?.({ type: 'wall_deadline_fired', targetWall: wallDeadline, activeMs: clock.monotonic(), wallMs: clock.now() })
-    aborter.abort(new WallDeadlineError(wallDeadline))
-  })
+  let cancelUntil: (() => void) | undefined
   try {
+    if (options.signal?.aborted) {
+      aborter.abort(options.signal.reason)
+    } else {
+      options.signal?.addEventListener('abort', onOuter)
+      if (options.signal?.aborted) aborter.abort(options.signal.reason)
+    }
+    cancelUntil = clock.until(wallDeadline, () => {
+      options.onEvent?.({ type: 'wall_deadline_fired', targetWall: wallDeadline, activeMs: clock.monotonic(), wallMs: clock.now() })
+      aborter.abort(new WallDeadlineError(wallDeadline))
+    })
     return await run(aborter.signal)
   } finally {
-    cancelUntil()
+    cancelUntil?.()
     options.signal?.removeEventListener('abort', onOuter)
   }
 }

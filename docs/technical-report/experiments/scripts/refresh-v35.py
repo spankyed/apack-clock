@@ -51,7 +51,7 @@ def main():
     clock, orderings = args.clock.resolve(), args.orderings.resolve()
     for repo, pin in ((clock, CLOCK_PIN), (orderings, ORDERINGS_PIN)):
         assert git(repo, "rev-parse", "HEAD") == pin, (repo, pin)
-        assert not git(repo, "diff", "HEAD", "--", "src"), f"Modified sources: {repo}"
+        assert not git(repo, "status", "--porcelain", "--untracked-files=no"), f"Tracked modifications in checkout: {repo}"
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     manifest = {
@@ -150,7 +150,7 @@ def main():
         manifest["experimentC"] = {"canonicalInputsSha256": inputs, "evidenceSha256": digest(out / "C/evidence.json"), "clockRevision": CLOCK_PIN, "orderingsRevision": ORDERINGS_PIN}
 
     for repo in (clock, orderings):
-        assert not git(repo, "diff", "HEAD", "--", "src"), f"Modified sources after run: {repo}"
+        assert not git(repo, "status", "--porcelain", "--untracked-files=no"), f"Tracked modifications after run: {repo}"
     manifest["completedUtc"] = utc()
     manifest["result"] = "All refreshed functional studies passed."
     save()

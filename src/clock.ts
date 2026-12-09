@@ -315,7 +315,7 @@ export class ClockController {
             armed = undefined
             next()
           })
-          if (closed || suspended !== undefined || rearm) {
+          if (closed || rearm) {
             cancel()
             continue
           }
@@ -433,7 +433,7 @@ export class ClockController {
     this.suspend = () => {
       if (closed || suspended !== undefined) return
       suspended = from.monotonic()
-      disarm()
+      arm()
     }
     this.resume = () => {
       if (suspended === undefined) return

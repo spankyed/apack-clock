@@ -486,7 +486,127 @@ export const defineRegistrationLifecycleTests = (
         expect([...live]).toEqual([])
       }
 
-      // 2. Reentrant suspend() or close() inside disarm()'s cancel() blocks subsequent turn() and timer() calls.
+      // 1c. Top-level suspend() -> cancel() calling resume() (and resume + after/close/suspend) before cancelling the host timer keeps maxLive === 1.
+      for (const mode of ['resume', 'resume-after', 'resume-close', 'resume-suspend'] as const) {
+        let nextId = 0
+        const live = new Set<number>()
+        const trace: string[] = []
+        let maxLive = 0
+        let armedMs = 0
+        let armedRun: (() => void) | undefined
+        let mono = 0
+        let ran = 0
+        let host!: VariantClockController
+        host = createController({
+          monotonic: () => mono,
+          wall: () => 1_000,
+          turn: () => {},
+          timer: (ms, run) => {
+            const id = ++nextId
+            live.add(id)
+            maxLive = Math.max(maxLive, live.size)
+            trace.push(`create:${id}:live=${live.size}`)
+            armedMs = ms
+            armedRun = run
+            let cancelled = false
+            return () => {
+              if (cancelled) return
+              cancelled = true
+              trace.push(`cancel-start:${id}:live=${live.size}`)
+              if (id === 1) {
+                host.resume()
+                if (mode === 'resume-after') host.clock.after(5, () => { ran++ })
+                else if (mode === 'resume-close') host.close()
+                else if (mode === 'resume-suspend') host.suspend()
+              }
+              live.delete(id)
+              trace.push(`cancel-end:${id}:live=${live.size}`)
+            }
+          },
+        })
+        host.clock.after(20, () => { ran++ })
+        host.suspend()
+        expect(maxLive).toBe(1)
+        if (mode === 'resume' || mode === 'resume-after') {
+          expect(trace).toEqual(['create:1:live=1', 'cancel-start:1:live=1', 'cancel-end:1:live=0', 'create:2:live=1'])
+          expect([...live]).toEqual([2])
+          expect(armedMs).toBe(mode === 'resume-after' ? 5 : 20)
+          mono = armedMs
+          live.delete(2)
+          armedRun!()
+          expect(ran).toBe(1)
+        } else {
+          expect(trace).toEqual(['create:1:live=1', 'cancel-start:1:live=1', 'cancel-end:1:live=0'])
+          expect([...live]).toEqual([])
+        }
+        host.close()
+        expect([...live]).toEqual([])
+      }
+
+      // 1d. Nested suspend(); resume() inside from.timer() preserves the enclosing arming guard so maxLive === 1.
+      {
+        let nextId = 0
+        const live = new Set<number>()
+        let maxLive = 0
+        let host!: VariantClockController
+        host = createController({
+          monotonic: () => 0,
+          wall: () => 1_000,
+          turn: () => {},
+          timer: () => {
+            const id = ++nextId
+            live.add(id)
+            maxLive = Math.max(maxLive, live.size)
+            if (id === 1) {
+              host.suspend()
+              host.resume()
+            }
+            let cancelled = false
+            return () => {
+              if (!cancelled) {
+                cancelled = true
+                live.delete(id)
+              }
+            }
+          },
+        })
+        host.clock.after(20, () => {})
+        expect(maxLive).toBe(1)
+        expect([...live]).toEqual([2])
+        host.close()
+        expect([...live]).toEqual([])
+      }
+
+      // 1e. Throwing cancel() during top-level suspend() after reentrant resume() resets arming and rearm cleanly.
+      {
+        let nextId = 0
+        let monoReads = 0
+        let host!: VariantClockController
+        host = createController({
+          monotonic: () => { monoReads++; return 0 },
+          wall: () => 1_000,
+          turn: () => {},
+          timer: () => {
+            const id = ++nextId
+            return () => {
+              if (id === 1) {
+                host.resume()
+                throw new Error('suspend-cancel-boom')
+              }
+            }
+          },
+        })
+        const readsBeforeFirst = monoReads
+        host.clock.after(20, () => {})
+        const baselineAfterReads = monoReads - readsBeforeFirst
+        expect(() => host.suspend()).toThrow('suspend-cancel-boom')
+        const readsBefore = monoReads
+        host.clock.after(10, () => {})
+        // Controller recovered cleanly (armed timer 2) and did not re-read monotonic() due to a poisoned rearm flag.
+        expect(nextId).toBe(2)
+        expect(monoReads - readsBefore).toBe(baselineAfterReads)
+        host.close()
+      }
       for (const action of ['suspend', 'close'] as const) {
         for (const secondDelay of [0, 10]) {
           let blocked = false

@@ -1,7 +1,10 @@
 import * as assert from 'node:assert/strict'
+import { getEventListeners } from 'node:events'
 import * as fs from 'node:fs'
 import { describe, it } from 'node:test'
-import { DEFAULT_POLICY, runReliableRequest, type TraceEvent } from './consumer.ts'
+import { TestClock as DeadlineTestClock } from '../../../../src/deadline-clock/testing.ts'
+import { TestClock as ExactTestClock } from '../../../../src/exact-clock/testing.ts'
+import { DEFAULT_POLICY, runReliableRequest, runWithWallDeadline, type TraceEvent } from './consumer.ts'
 import { CLOCK_PROFILES, DEFAULT_EVIDENCE_OUT, checkConsumerCleanup, makeManualTransport, runAllExperimentC } from './run-experiment-c.ts'
 
 let evidencePromise: ReturnType<typeof runAllExperimentC> | undefined
@@ -114,7 +117,8 @@ describe('Experiment C: final bounded conformance study', () => {
     }
   })
 
-  it('ignores a synthetic abort event whose signal remains unaborted', async () => {
+  it('ignores a synthetic abort event whose signal remains unaborted and still honors a later real abort', async () => {
+    // 1. Direct request: synthetic abort alone leaves request healthy, and a subsequent real abort still settles aborted before a late reply.
     for (const [, TC] of CLOCK_PROFILES) {
       const t = new TC({ wall: 0 })
       const ac = new AbortController()
@@ -127,7 +131,91 @@ describe('Experiment C: final bounded conformance study', () => {
       await t.advance(0)
       assert.equal((await done).kind, 'succeeded')
       assert.equal(t.waiting(), 0)
+      assert.equal(getEventListeners(ac.signal, 'abort').length, 0)
       t.close()
+
+      const t2 = new TC({ wall: 0 })
+      const ac2 = new AbortController()
+      const { transport: tr2, attempts: att2 } = makeManualTransport(t2.clock, () => {})
+      const done2 = runReliableRequest(t2.clock, tr2, DEFAULT_POLICY, { signal: ac2.signal })
+      await t2.advance(30)
+      ac2.signal.dispatchEvent(new Event('abort'))
+      await t2.advance(20)
+      ac2.abort('actual-cancel')
+      await t2.advance(0)
+      assert.equal(t2.waiting(), 0)
+      await t2.advance(25)
+      att2[0]!.deliver('late-reply')
+      const res2 = await done2
+      assert.equal(res2.kind, 'aborted')
+      assert.equal(res2.reason, 'actual-cancel')
+      assert.equal(getEventListeners(ac2.signal, 'abort').length, 0)
+      t2.close()
+    }
+
+    // 2. Wall-deadline wrapper: synthetic abort does not consume outer forwarding listener, and later real abort forwards cleanly.
+    for (const TC of [DeadlineTestClock, ExactTestClock]) {
+      const t = new TC({ wall: 0 })
+      const ac = new AbortController()
+      const { transport, attempts } = makeManualTransport(t.clock, () => {})
+      let innerAborted = false
+      const done = runWithWallDeadline(
+        t.clock,
+        1_000,
+        (innerSignal) => {
+          innerSignal.addEventListener('abort', () => { innerAborted = true })
+          return runReliableRequest(t.clock, transport, DEFAULT_POLICY, { signal: innerSignal })
+        },
+        { signal: ac.signal },
+      )
+      await t.advance(30)
+      ac.signal.dispatchEvent(new Event('abort'))
+      await t.advance(20)
+      ac.abort('wrapper-cancel')
+      await t.advance(0)
+      assert.equal(innerAborted, true)
+      assert.equal(t.waiting(), 0)
+      await t.advance(25)
+      attempts[0]!.deliver('late-reply')
+      const res = await done
+      assert.equal(res.kind, 'aborted')
+      assert.equal(res.reason, 'wrapper-cancel')
+      assert.equal(getEventListeners(ac.signal, 'abort').length, 0)
+      t.close()
+    }
+  })
+
+  it('removes caller abort listener when runWithWallDeadline admission fails', async () => {
+    for (const TC of [DeadlineTestClock, ExactTestClock]) {
+      // 1. Non-finite wallDeadline throws RangeError without leaking the caller's abort listener.
+      {
+        const t = new TC({ wall: 0 })
+        const ac = new AbortController()
+        let invoked = 0
+        assert.equal(getEventListeners(ac.signal, 'abort').length, 0)
+        await assert.rejects(
+          () => runWithWallDeadline(t.clock, Number.NaN, async () => { invoked++ }, { signal: ac.signal }),
+          (err: unknown) => err instanceof RangeError,
+        )
+        assert.equal(invoked, 0)
+        assert.equal(getEventListeners(ac.signal, 'abort').length, 0)
+        t.close()
+      }
+
+      // 2. Already-closed clock throws ClockClosedError without leaking the caller's abort listener.
+      {
+        const t = new TC({ wall: 0 })
+        t.close()
+        const ac = new AbortController()
+        let invoked = 0
+        assert.equal(getEventListeners(ac.signal, 'abort').length, 0)
+        await assert.rejects(
+          () => runWithWallDeadline(t.clock, 1_000, async () => { invoked++ }, { signal: ac.signal }),
+          (err: unknown) => typeof err === 'object' && err !== null && 'name' in err && err.name === 'ClockClosedError',
+        )
+        assert.equal(invoked, 0)
+        assert.equal(getEventListeners(ac.signal, 'abort').length, 0)
+      }
     }
   })
 
