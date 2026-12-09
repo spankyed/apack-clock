@@ -1,4 +1,9 @@
 """Check final C/E evidence and regenerate their compact result summaries."""
+if not __debug__:
+    raise SystemExit(
+        "Validation requires assertions enabled; unset PYTHONOPTIMIZE and omit -O."
+    )
+
 from pathlib import Path
 import argparse
 import hashlib

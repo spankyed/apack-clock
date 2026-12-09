@@ -349,7 +349,8 @@ const manifest = {
   study: 'resumption-observation-policy',
   sources,
   environment: { node: process.version, v8: process.versions.v8, platform: process.platform, arch: process.arch, kernel: os.release() },
-  command: 'node experiments/scripts/r-resumption-observations.mjs BEFORE_CHECKOUT AFTER_CHECKOUT experiments/results/R',
+  commandTemplate: 'node experiments/scripts/r-resumption-observations.mjs BEFORE_CHECKOUT AFTER_CHECKOUT OUTPUT_DIRECTORY',
+  invocation: { cwd: process.cwd(), argv: process.argv },
   script: { path: 'experiments/scripts/r-resumption-observations.mjs', sha256: hash(scriptBytes) },
   outputs: { 'results.json': { sha256: hash(resultsText) }, 'summary.json': { sha256: hash(`${JSON.stringify(summary, null, 2)}\n`) } },
   design: {

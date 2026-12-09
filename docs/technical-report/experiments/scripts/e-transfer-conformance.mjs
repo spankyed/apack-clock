@@ -1,13 +1,27 @@
 // Independent, bounded common-contract comparison; no globals are replaced.
 import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
+const EXPECTED_CLOCK_COMMIT='eaf482aba9478f06b5d1dfe776031f4682aa3807';
+const EXPECTED_ORDERINGS_COMMIT='625ed74e77a7a8bb56bd87fdca8a1590a1be3f64';
+const EXPECTED_SINON_VERSION='15.5.0';
+const DECLARED_SINON_RELEASE_COMMIT='98201ac58e7ee89b7d0bb2c6617c4ec711f64db9';
 const requireEnv=name=>{const v=process.env[name];if(!v)throw new Error(`Missing required environment variable ${name}. Set APACK_CLOCK_ROOT, APACK_ORDERINGS_ROOT, SINON_ROOT, and APACK_E_DESCRIPTOR (optional: APACK_E_OUT).`);return path.resolve(v)};
+const verifyGitCheckout=(label,root,expected)=>{
+ const actual=execFileSync('git',['-C',root,'rev-parse','HEAD'],{encoding:'utf8'}).trim();
+ assert.equal(actual,expected,`${label} checkout at ${root} is at ${actual}, expected ${expected}`);
+ const dirty=execFileSync('git',['-C',root,'diff','HEAD','--','src'],{encoding:'utf8'}).trim();
+ assert.equal(dirty,'',`${label} checkout at ${root} has modified src/ files`);
+ return actual;
+};
 const clockRoot=requireEnv('APACK_CLOCK_ROOT');
 const orderingsRoot=requireEnv('APACK_ORDERINGS_ROOT');
+const clockCommit=verifyGitCheckout('apack-clock',clockRoot,EXPECTED_CLOCK_COMMIT);
+const orderingsCommit=verifyGitCheckout('apack-orderings',orderingsRoot,EXPECTED_ORDERINGS_COMMIT);
 const clockProfiles=await Promise.all([
  ['@apackdev/clock','src/testing.ts'],
  ['@apackdev/clock/deadline-clock','src/deadline-clock/testing.ts'],
@@ -15,6 +29,10 @@ const clockProfiles=await Promise.all([
 ].map(async([name,entry])=>[name,(await import(pathToFileURL(path.join(clockRoot,entry)))).TestClock]));
 const {replay}=await import(pathToFileURL(path.join(orderingsRoot,'src/index.ts')));
 const sinonRoot=requireEnv('SINON_ROOT');
+const sinonPkgPath=path.join(sinonRoot,'node_modules/@sinonjs/fake-timers/package.json');
+const sinonPkg=JSON.parse(fs.readFileSync(sinonPkgPath,'utf8'));
+assert.equal(sinonPkg.name,'@sinonjs/fake-timers',`Unexpected package at ${sinonPkgPath}: ${sinonPkg.name}`);
+assert.equal(sinonPkg.version,EXPECTED_SINON_VERSION,`Installed @sinonjs/fake-timers version is ${sinonPkg.version}, expected ${EXPECTED_SINON_VERSION}`);
 const {default:FakeTimers}=await import(pathToFileURL(path.join(sinonRoot,'node_modules/@sinonjs/fake-timers/src/fake-timers-src.js')));
 const out=path.resolve(process.env.APACK_E_OUT??fileURLToPath(new URL('../results/baseline/evidence/E',import.meta.url)));
 const descriptorPath=path.resolve(process.env.APACK_E_DESCRIPTOR??path.join(out,'contract-descriptor.md'));
@@ -99,7 +117,7 @@ for(const value of [NaN,Infinity,2**31,.5]){
 // Calibration only: intentionally incorrect independent models. These faults are designed here,
 // not a held-out or statistically valid estimate of defect-detection effectiveness.
 const faultCalibration={};for(const fault of ['reverse-ties','ignore-cancellation','omit-children']){const failed=plans.filter(p=>JSON.stringify(reference(p,fault))!==JSON.stringify(reference(p)));assert(failed.length);faultCalibration[fault]={programsDetecting:failed.length,firstSeed:failed[0].seed};}
-const result={environment:{node:process.version,v8:process.versions.v8,platform:process.platform},pins:{clock:'eaf482aba9478f06b5d1dfe776031f4682aa3807',orderings:'625ed74e77a7a8bb56bd87fdca8a1590a1be3f64',sinonVersion:'15.5.0',sinonCommit:'98201ac58e7ee89b7d0bb2c6617c4ec711f64db9'},descriptorSha256:descriptorHash,scriptSha256:hash(fileURLToPath(import.meta.url)),seedBase,coverage,runs,endpoint,characterize,wall,admissions,faultCalibration,scope:'640 implementation/program executions; exact common bounded arithmetic only; no external-library defect claimed; model-fault calibration is not a held-out effectiveness study.'};
+const result={environment:{node:process.version,v8:process.versions.v8,platform:process.platform},pins:{clock:clockCommit,orderings:orderingsCommit,sinonVersion:sinonPkg.version,declaredSinonReleaseCommit:DECLARED_SINON_RELEASE_COMMIT},descriptorSha256:descriptorHash,scriptSha256:hash(fileURLToPath(import.meta.url)),seedBase,coverage,runs,endpoint,characterize,wall,admissions,faultCalibration,scope:'640 implementation/program executions; exact common bounded arithmetic only; no external-library defect claimed; model-fault calibration is not a held-out effectiveness study.'};
 fs.mkdirSync(out,{recursive:true});
 fs.writeFileSync(path.join(out,'transfer-results.json'),JSON.stringify(result,null,2)+'\n');
 console.log(JSON.stringify({coverage,implementationRuns:runs.length*5,characterize,wall,admissions,faultCalibration},null,2));

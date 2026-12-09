@@ -77,11 +77,13 @@ git -C /absolute/orderings fetch --no-tags https://github.com/spankyed/apack-ord
 
 python3 research/v3.5-audits/audit_handoff.py \
   --clock-after /absolute/clock-after \
-  --orderings /absolute/orderings
+  --orderings /absolute/orderings \
+  --output /absolute/apack-clock/docs/technical-report/experiments/results/audits/handoff
 
 python3 research/v3.5-audits/audit_resumption.py \
   --clock-before /absolute/clock-before \
-  --clock-after /absolute/clock-after
+  --clock-after /absolute/clock-after \
+  --output /absolute/apack-clock/docs/technical-report/experiments/results/audits/resumption
 ```
 
 `audit_handoff.py` checks all 24 supplied handoff source identities, raw Stryker reports, acceptance gates, corpus counts, and logs; `audit_resumption.py` independently reruns Study R and validates all `1,854` recorded events.
