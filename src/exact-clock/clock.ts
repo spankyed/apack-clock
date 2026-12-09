@@ -283,8 +283,10 @@ export class ClockController {
    */
   readonly suspend: () => void
   /**
-   * Resumes counting from here; time spent suspended is excluded from what a wait counts and from `monotonic()`, and
-   * a deadline whose time has passed is due.
+   * Resumes counting from here; time spent suspended is excluded from what a wait counts and from `monotonic()`.
+   * When an open controller actually resumes with unresolved wall deadlines, it observes wall time and admits
+   * deadlines reached by that observation before returning, even when a turn is queued or a callback is running;
+   * callback dispatch remains deferred.
    */
   readonly resume: () => void
   /** Closes the clock: calls off everything that waits, disarms any timer, rejects pending sleeps, and refuses later asks. */
@@ -682,7 +684,7 @@ export class ClockController {
       if (suspended === undefined) return
       const raw = readMono()
       finishSuspend(suspended, raw)
-      // Observe wall unconditionally when deadlines wait (matching `suspend()`), independent of queued turns or running callbacks.
+      // Resumption checkpoint: observe wall and admit reached deadlines when unresolved deadlines exist, independent of queued turns or running callbacks.
       const wall = deadlines.length > 0 ? look(raw) : undefined
       arm(raw, wall)
     }
