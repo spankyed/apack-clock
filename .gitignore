@@ -1,7 +1,11 @@
 node_modules/
 dist/
+coverage/
+*.tgz
 .DS_Store
 *.log
+*.swp
+*.swo
 __pycache__/
 *.pyc
 .stryker-tmp/
@@ -15,3 +19,5 @@ docs/technical-report/report.out
 docs/technical-report/report.toc
 docs/technical-report/report.fls
 docs/technical-report/report.fdb_latexmk
+docs/technical-report/report.xdv
+docs/technical-report/report.synctex.gz
