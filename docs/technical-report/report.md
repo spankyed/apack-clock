@@ -1973,23 +1973,18 @@ and hosted CI are distinct evidence.
 
 ## A.4 Reproduction
 
-The repository directory `docs/technical-report/` holds the editable
-manuscript, generated report formats, bibliography, committed figures
-under `assets/`, supporting documentation (`README.md`, `EVIDENCE.md`,
-`REPRODUCING.md`), and maintained study runners under `experiments/`.
-The complete immutable v3.5 reproducibility archive
-(`apack-clock-report-v3.5-reproducibility.zip`, 424 files; SHA-256
-recorded in `EVIDENCE.md`, to be accompanied by a verified release URL
-or archival DOI upon final publication) separately preserves all raw
-traces, audit records, retained historical baselines, and `SHA256SUMS`.
-This separates the distributed report package from the pinned
-implementation revisions evaluated by each experiment.
-
-Git checkouts and locked dependencies are obtained separately.
+The repository directory `docs/technical-report/` holds the report
+sources, committed figures under `assets/`, supporting documentation,
+and maintained experiment runners under `experiments/`. Raw traces,
+audit records, retained baselines, and checksum manifests are preserved
+in the versioned reproducibility archive, whose checksum is recorded in
+`EVIDENCE.md`; this separates the distributed report package from the
+pinned implementation revisions evaluated by each experiment. Git
+checkouts and locked dependencies are obtained separately.
 `REPRODUCING.md` gives the complete procedure for both refreshed and
 retained baseline studies. Node must support native TypeScript imports.
-Regenerating figures from archived D2 summaries needs Matplotlib and
-NumPy; document generation uses Pandoc and either Tectonic or XeLaTeX.
+Figure generation needs Matplotlib and NumPy; document generation uses
+Pandoc and either Tectonic or XeLaTeX.
 
 From `docs/technical-report/`, with the specified clean checkouts and
 clock lockfile dependencies prepared:
@@ -2006,31 +2001,28 @@ node experiments/scripts/r-resumption-observations.mjs \
 python3 build_report.py
 ```
 
-Fresh reruns write under the gitignored `experiments/results/` directory
-(`experiments/results/current/` by default for `refresh-v35.py`) so
-reference measurements in the preserved evidence archive remain
-unchanged for comparison. The refresh stages supplemental tests and the
-canonical application in temporary directories; it does not edit the
-production implementation. Reproducing D2/F requires the original
-baseline (`eaf482a`) and a separate measurement window without
-concurrent mutation or research workloads.
+Fresh reruns write under `experiments/results/`, leaving the archived
+reference evidence unchanged for comparison. The refresh stages
+supplemental tests and the canonical application in temporary
+directories; it does not edit the production implementation. Reproducing
+D2/F requires the original baseline and a separate measurement window
+without concurrent mutation or research workloads.
 
-In the table below, paths under `evidence/`, `research/`, and
-`baseline-v2/` are archive-relative paths inside the preserved v3.5
-reproducibility archive; `experiments/experiment-c/` and `EVIDENCE.md`
-live directly under `docs/technical-report/`.
+Paths under `evidence/`, `research/`, and `baseline-v2/` are relative to
+the preserved reproducibility archive; `experiments/experiment-c/` and
+`EVIDENCE.md` reside in `docs/technical-report/`.
 
-| Artifact | Location & supported claim |
+| Artifact | Supported claim |
 |:---|:---|
-| `evidence/current/` *(archive)* | Current A1/A2/C/D1/S reruns, selected conformance tests, source/command manifests, and CI snapshots |
-| `evidence/R/` *(archive)* | Paired resumption-policy traces, source delta, fixed design, results, and limitations |
-| `evidence/handoff/` *(archive)* | Supplied source-matched Node/browser/package evidence and raw mutation reports |
-| `research/v3.5-audits/` *(archive)* | Independent handoff recount and R trace-consistency audit |
-| `evidence/A/` through `evidence/F/` *(archive)* | Original functional and performance evidence, retained at its recorded revisions |
-| `evidence/S/` and `evidence/maintenance/` *(archive)* | Earlier supplement, maintained-method review, and separately attributed CI records |
-| `experiments/experiment-c/` | Canonical consumer, runner, and 11-test specification used by the report |
-| `baseline-v2/` *(archive)* | Earlier numerical and historical witness evidence |
-| `EVIDENCE.md` | Claim-by-claim methods, results, provenance, archive checksum, and limits |
+| `evidence/current/` | Current A1/A2/C/D1/S reruns, selected conformance tests, source/command manifests, and CI snapshots |
+| `evidence/R/` | Paired resumption-policy traces, source delta, fixed design, results, and limitations |
+| `evidence/handoff/` | Supplied source-matched Node/browser/package evidence and raw mutation reports |
+| `research/v3.5-audits/` | Independent handoff recount and R trace-consistency audit |
+| `evidence/A/` through `evidence/F/` | Original functional and performance evidence, retained at its recorded revisions |
+| `evidence/S/` and `evidence/maintenance/` | Earlier supplement, maintained-method review, and separately attributed CI records |
+| `experiments/experiment-c/` | Canonical consumer, runner, and specification used by the report |
+| `baseline-v2/` | Earlier numerical and historical witness evidence |
+| `EVIDENCE.md` | Claim-by-claim methods, results, provenance, and limits |
 
 Passing an expected-defect witness verifies its reproduction, not the
 old implementation. A remote job status is not a local rerun. A live
