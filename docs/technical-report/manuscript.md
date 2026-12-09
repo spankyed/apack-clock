@@ -753,7 +753,9 @@ At the recorded evidence cutoff, current master CI run 48247735695 and PR-head r
 
 ## Reproduction
 
-The repository directory `docs/technical-report/` holds the report sources, committed figures under `assets/`, supporting documentation, and maintained experiment runners under `experiments/`. Raw traces, audit records, retained baselines, and checksum manifests are preserved in the versioned reproducibility archive, whose checksum is recorded in `EVIDENCE.md`; this separates the distributed report package from the pinned implementation revisions evaluated by each experiment. Git checkouts and locked dependencies are obtained separately. `REPRODUCING.md` gives the complete procedure for both refreshed and retained baseline studies. Node must support native TypeScript imports. Figure generation needs Matplotlib and NumPy; document generation uses Pandoc and either Tectonic or XeLaTeX.
+The report and study code are maintained in `docs/technical-report/`. `REPRODUCING.md` gives the reproduction procedure; `EVIDENCE.md` maps the reported results to their source revisions and archived records.
+
+Git checkouts and locked dependencies are obtained separately. Node must support native TypeScript imports. Figure generation needs Matplotlib and NumPy; document generation uses Pandoc and either Tectonic or XeLaTeX.
 
 From `docs/technical-report/`, with the specified clean checkouts and clock lockfile dependencies prepared:
 
@@ -769,9 +771,9 @@ node experiments/scripts/r-resumption-observations.mjs \
 python3 build_report.py
 ```
 
-Fresh reruns write under `experiments/results/`, leaving the archived reference evidence unchanged for comparison. The refresh stages supplemental tests and the canonical application in temporary directories; it does not edit the production implementation. Reproducing D2/F requires the original baseline and a separate measurement window without concurrent mutation or research workloads.
+Fresh runs write to `experiments/results/`, separately from the archived reference results. The refresh stages supplemental tests and the canonical application in temporary directories; it does not edit the production implementation. Reproducing D2/F requires the original baseline and a separate measurement window without concurrent mutation or research workloads.
 
-Paths under `evidence/`, `research/`, and `baseline-v2/` are relative to the preserved reproducibility archive; `experiments/experiment-c/` and `EVIDENCE.md` reside in `docs/technical-report/`.
+In the table below, `evidence/`, `research/`, and `baseline-v2/` are relative to the unpacked evidence archive. Other paths are relative to `docs/technical-report/`.
 
 | Artifact | Supported claim |
 |:--|:--|

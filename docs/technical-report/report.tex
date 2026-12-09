@@ -2565,19 +2565,15 @@ verification and hosted CI are distinct evidence.
 
 \subsection{Reproduction}\label{reproduction}
 
-The repository directory \texttt{docs/technical-report/} holds the
-report sources, committed figures under \texttt{assets/}, supporting
-documentation, and maintained experiment runners under
-\texttt{experiments/}. Raw traces, audit records, retained baselines,
-and checksum manifests are preserved in the versioned reproducibility
-archive, whose checksum is recorded in \texttt{EVIDENCE.md}; this
-separates the distributed report package from the pinned implementation
-revisions evaluated by each experiment. Git checkouts and locked
-dependencies are obtained separately. \texttt{REPRODUCING.md} gives the
-complete procedure for both refreshed and retained baseline studies.
-Node must support native TypeScript imports. Figure generation needs
-Matplotlib and NumPy; document generation uses Pandoc and either
-Tectonic or XeLaTeX.
+The report and study code are maintained in
+\texttt{docs/technical-report/}. \texttt{REPRODUCING.md} gives the
+reproduction procedure; \texttt{EVIDENCE.md} maps the reported results
+to their source revisions and archived records.
+
+Git checkouts and locked dependencies are obtained separately. Node must
+support native TypeScript imports. Figure generation needs Matplotlib
+and NumPy; document generation uses Pandoc and either Tectonic or
+XeLaTeX.
 
 From \texttt{docs/technical-report/}, with the specified clean checkouts
 and clock lockfile dependencies prepared:
@@ -2596,17 +2592,16 @@ and clock lockfile dependencies prepared:
 \end{Highlighting}
 \end{Shaded}
 
-Fresh reruns write under \texttt{experiments/results/}, leaving the
-archived reference evidence unchanged for comparison. The refresh stages
-supplemental tests and the canonical application in temporary
-directories; it does not edit the production implementation. Reproducing
-D2/F requires the original baseline and a separate measurement window
-without concurrent mutation or research workloads.
+Fresh runs write to \texttt{experiments/results/}, separately from the
+archived reference results. The refresh stages supplemental tests and
+the canonical application in temporary directories; it does not edit the
+production implementation. Reproducing D2/F requires the original
+baseline and a separate measurement window without concurrent mutation
+or research workloads.
 
-Paths under \texttt{evidence/}, \texttt{research/}, and
-\texttt{baseline-v2/} are relative to the preserved reproducibility
-archive; \texttt{experiments/experiment-c/} and \texttt{EVIDENCE.md}
-reside in \texttt{docs/technical-report/}.
+In the table below, \texttt{evidence/}, \texttt{research/}, and
+\texttt{baseline-v2/} are relative to the unpacked evidence archive.
+Other paths are relative to \texttt{docs/technical-report/}.
 
 {\def\LTcaptype{none} % do not increment counter
 \begin{longtable}[]{@{}

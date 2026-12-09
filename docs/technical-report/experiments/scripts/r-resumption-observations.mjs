@@ -3,7 +3,7 @@
  * Paired observation-policy study for the apack-clock technical report.
  *
  * Usage (Node with native TypeScript stripping):
- *   node scripts/r-resumption-observations.mjs BEFORE_CHECKOUT AFTER_CHECKOUT OUTPUT_DIRECTORY
+ *   node experiments/scripts/r-resumption-observations.mjs BEFORE_CHECKOUT AFTER_CHECKOUT OUTPUT_DIRECTORY
  *
  * Uses only public ClockController operations and injected ClockSources.
  * No private scheduler hooks, production arithmetic helpers, TestClock, or
