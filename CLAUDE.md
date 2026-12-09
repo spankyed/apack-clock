@@ -36,9 +36,12 @@ and this file holds internal design details, vocabulary, proof-domain bounds, an
   - `tests/support/conformance.ts`, `tests/support/registration-lifecycle.ts`, `tests/support/checked-sources.ts`,
     `tests/support/numerical-oracle.ts`, `tests/support/numerical-corpus.ts`, and `tests/support/orderings-compat.ts`
     hold shared conformance & stopping-state invariants, reentrant registration/cancellation lifecycle checks, the
-    assume–guarantee source monitor, an independent numerical boundary oracle and rational-certified
-    multi-suspend/continuation/competing-candidate corpus (without importing production arithmetic helpers), and a
-    pinned `@apackdev/orderings` common-profile compatibility fixture run against both `Number`-based variants.
+    assume–guarantee source monitor, an independent numerical boundary oracle (with explicit profile-specific positive
+    wall-overflow policies) and rational-certified multi-suspend/continuation/competing-candidate corpus (with an
+    explicit black-box observation protocol, `HarnessScopeError` vs `CorpusFailureIdentity` separation, passive-spy
+    coupled `ClockController` witnesses, and bit-exact serialized trace replay — importing zero production arithmetic
+    helpers), and a pinned `@apackdev/orderings` common-profile compatibility fixture run against both `Number`-based
+    variants.
   - `tests/deadline-clock/` holds the deadline-clock variant specs plus the cross-variant differential conformance
     suite (`differential.spec.ts`).
   - `tests/exact-clock/` holds the exact-clock unit, contract, rational-oracle model, bounded-proof, testing, and

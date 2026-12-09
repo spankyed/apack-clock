@@ -67,9 +67,9 @@ Let `(activeBase, resumeAnchor)` start at `(0, 0)` (or `(0n, 0n)` in `exact-cloc
   - Active monotonic expression:
     $$M(r) = \min\bigl(\text{activeBase} + (r - \text{resumeAnchor}),\; r\bigr)$$
   - On `suspend()` (when running and open): record `suspended = from.monotonic()`, observe/promote any reached wall
-    deadlines (`deadline-clock`), and disarm any active timer.
+    deadlines (`deadline-clock` and `exact-clock`), and disarm any active timer.
   - On `resume()` (when suspended): let `at = from.monotonic()`, then apply the two-case anchor transition, clear
-    `suspended = undefined`, and reconcile timers and wall deadlines:
+    `suspended = undefined`, and request timer/deadline reconciliation (`arm()`):
 
     | Condition | Anchor transition | Preserved property |
     |---|---|---|
@@ -81,8 +81,11 @@ Let `(activeBase, resumeAnchor)` start at `(0, 0)` (or `(0n, 0n)` in `exact-cloc
       after any positive suspension).
     - While suspended (`suspended = since`): `since` is the finite monotonic sample at suspension.
     - Across both `resume()` branches: immediate resume continuity $M_{\text{after}}(\text{at}) = M_{\text{before}}(\text{since})$,
-      finiteness, non-decrease, $\text{activeBase} \le \text{resumeAnchor}$, and $M(r) \le r$ all hold, and timer
-      reconciliation / wall-deadline promotion always occur.
+      finiteness, non-decrease, $\text{activeBase} \le \text{resumeAnchor}$, and $M(r) \le r$ all hold immediately, and
+      timer reconciliation is requested. When neither a turn is already queued nor a callback is actively executing,
+      reconciliation observes `wall` and promotes any reached wall deadlines synchronously on `resume()`; when a turn
+      is already queued or a callback is executing, that wall sample defers until turn dispatch or callback completion,
+      so a transient wall crossing that reverses before that sample can disappear without admitting the deadline.
     - Duration eligibility (`after`/`sleep`) and `clock.monotonic()` evaluate the same $M(r)$; stored duration
       deadlines remain immutable across suspension and `resume()` does not rebase duration heap entries.
 - **Exact (`BigInt` profile):**

@@ -147,7 +147,7 @@ export interface CorpusHistory {
 
 export interface DeadlineTestClock extends VariantTestClock {
   readonly clock: VariantTestClock['clock'] & {
-    readonly until: (time: number | Date, run: () => void) => () => void
+    readonly until: (time: number, run: () => void) => () => void
   }
 }
 
