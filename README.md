@@ -238,8 +238,12 @@ relies on these four contracts:
 - **Runtime:** Node `>= 24.12.0`, or any browser / Web Worker with `performance.now`, `MessageChannel`, and `AbortSignal`.
 - **Types:** TypeScript `>= 5.7` (tested against `ES2023` consumers with `skipLibCheck: false` and no `ESNext.Disposable`).
 
-This package is not published to npm. Each `master` commit whose CI passed gets a GitHub prerelease, `pkg-<commit>`,
-holding the packed tarball and its `SHA256SUMS`:
+```bash
+npm install @apackdev/clock
+```
+
+Each `master` commit whose CI passed also gets a GitHub prerelease, `pkg-<commit>`, holding the packed tarball and its
+`SHA256SUMS`:
 
 ```json
 "@apackdev/clock": "https://github.com/spankyed/apack-clock/releases/download/pkg-<commit>/apackdev-clock-0.1.0.tgz"

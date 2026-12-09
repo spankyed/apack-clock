@@ -2,10 +2,21 @@
   "name": "@apackdev/clock",
   "version": "0.1.0",
   "description": "Dependency-injected JavaScript clocks and deterministic virtual-time drivers (duration, wall-deadline, and experimental exact profiles) on one timer.",
-  "private": true,
   "license": "MIT OR Apache-2.0",
   "type": "module",
   "sideEffects": false,
+  "publishConfig": {
+    "access": "public"
+  },
+  "keywords": [
+    "clock",
+    "timer",
+    "virtual-clock",
+    "testing",
+    "deterministic",
+    "monotonic",
+    "deadline"
+  ],
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
@@ -44,6 +55,10 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/spankyed/apack-clock.git"
+  },
+  "homepage": "https://github.com/spankyed/apack-clock#readme",
+  "bugs": {
+    "url": "https://github.com/spankyed/apack-clock/issues"
   },
   "engines": {
     "node": ">=24.12.0"
