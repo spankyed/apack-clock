@@ -1,5 +1,5 @@
 /** Experiment D1. Node >=24; unmodified source imports; no elapsed-time benchmarks.
- * node d-host-plans.mjs CHECKOUT OUTPUT_JSON
+ * node experiments/scripts/d-host-plans.mjs CHECKOUT OUTPUT_JSON
  * Host law: timers run at their own requested deadline + {0,.25} ms, except explicitly labelled
  * early/stale notifications. Turns are deferred FIFO at the current source coordinate. Source
  * interventions occur between servicing steps. All user callbacks are synchronous in this experiment.
@@ -12,6 +12,7 @@ import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 const [repoArg,outArg]=process.argv.slice(2);if(!outArg)throw Error('CHECKOUT OUTPUT_JSON required');
 const repo=resolve(repoArg),out=resolve(outArg),modules={};
+assert.equal(execFileSync('git',['-C',repo,'diff','HEAD','--','src'],{encoding:'utf8'}).trim(),'',`Modified src/ files in ${repo}; use a clean checkout.`);
 for(const profile of ['default','deadline','exact']) modules[profile]=await import(pathToFileURL(resolve(repo,'src',profile==='default'?'':`${profile}-clock`,'clock.ts')));
 const sha=f=>createHash('sha256').update(readFileSync(f)).digest('hex');
 // Independent standard binary64 decomposition, used only for eligibility assertions.

@@ -8,6 +8,11 @@ use math.nextafter. State transitions are declarative contract equations.
 All JSON numeric literals are read as binary64, including integer-looking JS
 decimal renderings such as 1152921504606847000 for 2**60.
 """
+if not __debug__:
+    raise SystemExit(
+        "Validation requires assertions enabled; unset PYTHONOPTIMIZE and omit -O."
+    )
+
 from fractions import Fraction as Q
 from pathlib import Path
 from collections import Counter

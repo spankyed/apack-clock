@@ -4,6 +4,11 @@ python3 experiments/scripts/df-run-benchmarks.py CHECKOUT REPORT_ROOT [--summari
 Run only in the explicitly coordinated quiet experiment window. It does not
 claim an otherwise dedicated host or statistically independent CPU samples.
 """
+if not __debug__:
+    raise SystemExit(
+        "Validation requires assertions enabled; unset PYTHONOPTIMIZE and omit -O."
+    )
+
 from pathlib import Path
 import argparse, json, subprocess, statistics, hashlib, datetime
 p=argparse.ArgumentParser();p.add_argument('checkout');p.add_argument('output_root');p.add_argument('--summarize-only',action='store_true');a=p.parse_args()

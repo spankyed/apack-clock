@@ -8,6 +8,11 @@ Requires clean pinned source checkouts, Node >=24, and the clock checkout's
 locked Vitest dependencies. Writes to experiments/results/current by default
 (or --out); reference evidence and both source checkouts remain unchanged.
 """
+if not __debug__:
+    raise SystemExit(
+        "Validation requires assertions enabled; unset PYTHONOPTIMIZE and omit -O."
+    )
+
 from pathlib import Path
 import argparse
 import hashlib

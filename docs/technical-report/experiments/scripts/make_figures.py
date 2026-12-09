@@ -1,4 +1,9 @@
 """Original explanatory figures; data derive from the paper's constructed histories and exact arithmetic."""
+if not __debug__:
+    raise SystemExit(
+        "Validation requires assertions enabled; unset PYTHONOPTIMIZE and omit -O."
+    )
+
 from pathlib import Path
 from fractions import Fraction
 import argparse

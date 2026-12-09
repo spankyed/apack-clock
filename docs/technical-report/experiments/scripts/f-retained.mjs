@@ -1,5 +1,5 @@
 /** F retained heap: one fresh process per sample and condition.
- * node --expose-gc f-retained.mjs CHECKOUT OUT INDEX KIND CONDITION COUNT
+ * node --expose-gc experiments/scripts/f-retained.mjs CHECKOUT OUT INDEX KIND CONDITION COUNT
  * KIND = controller | scalar ; CONDITION = default|deadline|exact | number-MAGNITUDE|bigint-MAGNITUDE
  */
 import assert from 'node:assert/strict';
@@ -11,6 +11,7 @@ import {execFileSync} from 'node:child_process';
 const [repoArg,outArg,indexArg,kind,condition,countArg]=process.argv.slice(2);
 if(!countArg||!global.gc)throw Error('node --expose-gc ... CHECKOUT OUT INDEX KIND CONDITION COUNT required');
 const repo=resolve(repoArg),out=resolve(outArg),count=Number(countArg),processIndex=Number(indexArg);
+assert.equal(execFileSync('git',['-C',repo,'diff','HEAD','--','src'],{encoding:'utf8'}).trim(),'',`Modified src/ files in ${repo}; use a clean checkout.`);
 const {floatToExact:E}=await import(pathToFileURL(resolve(repo,'src/exact-clock/exact.ts')));
 const magnitudes={subnormal:[Number.MIN_VALUE,Number.MIN_VALUE],ordinary:[.125,1/1024],epoch:[1700000000000,1/256],huge:[2**900,2**848]};
 let controller,values,detail,run;

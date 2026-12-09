@@ -1,5 +1,5 @@
 /** D2 child process: setup excluded, public operation promotion latency.
- * node --expose-gc d-backlog.mjs CHECKOUT OUTPUT_JSON PROCESS_INDEX [--smoke]
+ * node --expose-gc experiments/scripts/d-backlog.mjs CHECKOUT OUTPUT_JSON PROCESS_INDEX [--smoke]
  * Separate processes are orchestrated sequentially by df-run-benchmarks.py.
  */
 import assert from 'node:assert/strict';
@@ -13,6 +13,7 @@ import {createHash} from 'node:crypto';
 const [repoArg,outArg,pidArg]=process.argv.slice(2),smoke=process.argv.includes('--smoke');
 if(!outArg)throw Error('CHECKOUT OUTPUT_JSON PROCESS_INDEX required');
 const repo=resolve(repoArg),out=resolve(outArg),processIndex=Number(pidArg??0),profiles=['deadline','exact'],mods={};
+assert.equal(execFileSync('git',['-C',repo,'diff','HEAD','--','src'],{encoding:'utf8'}).trim(),'',`Modified src/ files in ${repo}; use a clean checkout.`);
 for(const p of profiles)mods[p]=await import(pathToFileURL(resolve(repo,'src',`${p}-clock/clock.ts`)));
 const config={pendingCounts:smoke?[128]:[128,4096,32768],reachedCounts:'unique {0,16,min(128,n-1),n-1}',warmups:smoke?0:2,repetitions:smoke?1:5,illustrativeBudgetsMs:[1,16.7],operations:['now','suspend','resume','until-registration','cancellation','timer-wake'],gcBeforeMeasurement:!!global.gc};
 const sha=f=>createHash('sha256').update(readFileSync(f)).digest('hex');

@@ -1,4 +1,4 @@
-/** F child-process timing study. node --expose-gc f-costs.mjs CHECKOUT OUT PROCESS_INDEX [--smoke]
+/** F child-process timing study. node --expose-gc experiments/scripts/f-costs.mjs CHECKOUT OUT PROCESS_INDEX [--smoke]
  * Does not benchmark imports and does not subtract timing/loop/result-consumption overhead.
  */
 import assert from 'node:assert/strict';
@@ -12,6 +12,7 @@ import {createHash} from 'node:crypto';
 const [repoArg,outArg,pidArg]=process.argv.slice(2),smoke=process.argv.includes('--smoke');
 if(!outArg)throw Error('CHECKOUT OUTPUT_JSON PROCESS_INDEX required');
 const repo=resolve(repoArg),out=resolve(outArg),processIndex=Number(pidArg??0);
+assert.equal(execFileSync('git',['-C',repo,'diff','HEAD','--','src'],{encoding:'utf8'}).trim(),'',`Modified src/ files in ${repo}; use a clean checkout.`);
 const kernel=await import(pathToFileURL(resolve(repo,'src/exact-clock/exact.ts'))),mods={},drivers={};
 for(const p of ['default','deadline','exact']){mods[p]=await import(pathToFileURL(resolve(repo,'src',p==='default'?'':`${p}-clock`,'clock.ts')));drivers[p]=await import(pathToFileURL(resolve(repo,'src',p==='default'?'':`${p}-clock`,'testing.ts')));}
 const {floatToExact:E,exactToFloat:RN,exactToFloor:RD,exactMonotonicSources}=kernel;
