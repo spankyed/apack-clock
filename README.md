@@ -242,13 +242,6 @@ relies on these four contracts:
 npm install @apackdev/clock
 ```
 
-Each `master` commit whose CI passed also gets a GitHub prerelease, `pkg-<commit>`, holding the packed tarball and its
-`SHA256SUMS`:
-
-```json
-"@apackdev/clock": "https://github.com/spankyed/apack-clock/releases/download/pkg-<commit>/apackdev-clock-1.0.0.tgz"
-```
-
 ## License
 
 MIT or Apache-2.0, at your option.
