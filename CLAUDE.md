@@ -48,7 +48,7 @@ and this file holds internal design details, vocabulary, proof-domain bounds, an
     worker suites (`exact.spec.ts`, `exact-contract.spec.ts`, etc.).
   - Variant scoping uses `CLOCK_VARIANT=clock|deadline-clock|exact-clock|all` in `vitest.config.ts`,
     `stryker.config.mjs`, and `.github/workflows/ci.yml`.
-- `docs/temporal-contract.md` is the canonical contract; `docs/wont-do/` records intentionally declined optimizations and revisit triggers.
+- `docs/temporal-contract.md` is the canonical contract; `docs/technical-report/` holds the flat v3.5 technical report, editable manuscript, build entry point, and maintained experiment runners (complete evidence archive on release `report-v3.5`); `docs/wont-do/` records intentionally declined optimizations and revisit triggers.
 - `scripts/` is what CI and a release run: build determinism, size ceilings, and deterministic complexity/resource
   checks (`package-check.mjs`), consumer runtime + TS 5.7 ES2023 typecheck smoke (`package-smoke.mjs`), `publint` +
   `attw` (`package-lint.mjs`), the check that no workflow publishes to npm (`workflows-check.mjs`), and the
