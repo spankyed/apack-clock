@@ -891,7 +891,7 @@ embedded integer sums agree.
 addition gives \(T_{\mathrm{final}}=T_0+\sum_i E(d_i)\); equal sums
 yield equal endpoints. \(\square\)
 
-\begin{minipage}{\linewidth}
+\begingroup
 \floatplacement{figure}{H}
 
 The equality premise is essential. For the common decimal-looking
@@ -918,7 +918,7 @@ differ. Equal latent endpoints also do not imply identical traces if
 partitions introduce different observations, lifecycle actions, or
 callback effects.
 
-\end{minipage}
+\par\endgroup
 
 These endpoint rules clarify the relationship to multiscale time
 advancement. Goldstein et al.~preserve an increment perceived at a
@@ -1579,6 +1579,8 @@ source changes; Stryker counts timeouts as detected
 the transformation scope and contract-relative equivalence claims
 (§11.2). Specification completeness and oracle independence require
 separate evidence.
+
+\Needspace{6\baselineskip}
 
 \subsection{Relational laws worth
 standardizing}\label{relational-laws-worth-standardizing}
