@@ -2565,37 +2565,59 @@ verification and hosted CI are distinct evidence.
 
 \subsection{Reproduction}\label{reproduction}
 
-The package contains report sources, figures, scripts, models, raw
-traces, audit results, and manifests. It obtains Git checkouts and
-locked dependencies separately. \texttt{REPRODUCING.md} gives the
-complete procedure; \texttt{REPRODUCING-ARCHIVED.md} retains the
-original experiment commands. Node must support native TypeScript
-imports. Figure generation needs Matplotlib and NumPy; document
-generation uses Pandoc and either Tectonic or XeLaTeX.
+The repository directory \texttt{docs/technical-report/} holds the
+editable manuscript, generated report formats, bibliography, committed
+figures under \texttt{assets/}, supporting documentation
+(\texttt{README.md}, \texttt{EVIDENCE.md}, \texttt{REPRODUCING.md}), and
+maintained study runners under \texttt{experiments/}. The complete
+immutable v3.5 reproducibility archive
+(\texttt{apack-clock-report-v3.5-reproducibility.zip}, 424 files;
+SHA-256 recorded in \texttt{EVIDENCE.md}, to be accompanied by a
+verified release URL or archival DOI upon final publication) separately
+preserves all raw traces, audit records, retained historical baselines,
+and \texttt{SHA256SUMS}. This separates the distributed report package
+from the pinned implementation revisions evaluated by each experiment.
 
-From the report root, with the specified clean checkouts and clock
-lockfile dependencies prepared:
+Git checkouts and locked dependencies are obtained separately.
+\texttt{REPRODUCING.md} gives the complete procedure for both refreshed
+and retained baseline studies. Node must support native TypeScript
+imports. Regenerating figures from archived D2 summaries needs
+Matplotlib and NumPy; document generation uses Pandoc and either
+Tectonic or XeLaTeX.
+
+\needspace{11\baselineskip}
+
+From \texttt{docs/technical-report/}, with the specified clean checkouts
+and clock lockfile dependencies prepared:
 
 \begin{Shaded}
 \begin{Highlighting}[]
 \CommentTok{\# clock{-}after: 82bd825; clock{-}before: 22c5e83}
 \CommentTok{\# orderings: 625ed74 for the canonical application study}
-\ExtensionTok{python}\NormalTok{ scripts/refresh{-}v35.py }\DataTypeTok{\textbackslash{}}
+\ExtensionTok{python3}\NormalTok{ experiments/scripts/refresh{-}v35.py }\DataTypeTok{\textbackslash{}}
   \AttributeTok{{-}{-}clock}\NormalTok{ /absolute/clock{-}after }\AttributeTok{{-}{-}orderings}\NormalTok{ /absolute/orderings}
 
-\ExtensionTok{node}\NormalTok{ scripts/r{-}resumption{-}observations.mjs }\DataTypeTok{\textbackslash{}}
-\NormalTok{  /absolute/clock{-}before /absolute/clock{-}after evidence/R}
+\ExtensionTok{node}\NormalTok{ experiments/scripts/r{-}resumption{-}observations.mjs }\DataTypeTok{\textbackslash{}}
+\NormalTok{  /absolute/clock{-}before /absolute/clock{-}after experiments/results/R}
 
-\ExtensionTok{python}\NormalTok{ build\_report.py }\AttributeTok{{-}{-}skip{-}figures}
+\ExtensionTok{python3}\NormalTok{ build\_report.py}
 \end{Highlighting}
 \end{Shaded}
 
-These commands replace their corresponding result files. Preserve the
-delivered evidence if comparing a new run with the recorded one. The
-refresh stages supplemental tests and the canonical application in
-temporary directories; it does not edit the production implementation.
-Reproducing D2/F requires the original baseline and a separate
+Fresh reruns write under the gitignored \texttt{experiments/results/}
+directory (\texttt{experiments/results/current/} by default for
+\texttt{refresh-v35.py}) so reference measurements in the preserved
+evidence archive remain unchanged for comparison. The refresh stages
+supplemental tests and the canonical application in temporary
+directories; it does not edit the production implementation. Reproducing
+D2/F requires the original baseline (\texttt{eaf482a}) and a separate
 measurement window without concurrent mutation or research workloads.
+
+In the table below, paths under \texttt{evidence/}, \texttt{research/},
+and \texttt{baseline-v2/} are archive-relative paths inside the
+preserved v3.5 reproducibility archive;
+\texttt{experiments/experiment-c/} and \texttt{EVIDENCE.md} live
+directly under \texttt{docs/technical-report/}.
 
 {\def\LTcaptype{none} % do not increment counter
 \begin{longtable}[]{@{}
@@ -2605,31 +2627,33 @@ measurement window without concurrent mutation or research workloads.
 \begin{minipage}[b]{\linewidth}\raggedright
 Artifact
 \end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
-Supported claim
+Location \& supported claim
 \end{minipage} \\
 \midrule\noalign{}
 \endhead
 \bottomrule\noalign{}
 \endlastfoot
-\texttt{evidence/current/} & Current A1/A2/C/D1/S reruns, selected
-conformance tests, source/command manifests, and CI snapshots \\
-\texttt{evidence/R/} & Paired resumption-policy traces, source delta,
-fixed design, results, and limitations \\
-\texttt{evidence/handoff/} & Supplied source-matched
+\texttt{evidence/current/} \emph{(archive)} & Current A1/A2/C/D1/S
+reruns, selected conformance tests, source/command manifests, and CI
+snapshots \\
+\texttt{evidence/R/} \emph{(archive)} & Paired resumption-policy traces,
+source delta, fixed design, results, and limitations \\
+\texttt{evidence/handoff/} \emph{(archive)} & Supplied source-matched
 Node/browser/package evidence and raw mutation reports \\
-\texttt{research/v3.5-audits/} & Independent handoff recount and R
-trace-consistency audit \\
-\texttt{evidence/A/} through \texttt{evidence/F/} & Original functional
-and performance evidence, retained at its recorded revisions \\
-\texttt{evidence/S/} and \texttt{evidence/maintenance/} & Earlier
-supplement, maintained-method review, and separately attributed CI
-records \\
+\texttt{research/v3.5-audits/} \emph{(archive)} & Independent handoff
+recount and R trace-consistency audit \\
+\texttt{evidence/A/} through \texttt{evidence/F/} \emph{(archive)} &
+Original functional and performance evidence, retained at its recorded
+revisions \\
+\texttt{evidence/S/} and \texttt{evidence/maintenance/} \emph{(archive)}
+& Earlier supplement, maintained-method review, and separately
+attributed CI records \\
 \texttt{experiments/experiment-c/} & Canonical consumer, runner, and
-specification used by the report \\
-\texttt{baseline-v2/} & Earlier numerical and historical witness
-evidence \\
-\texttt{experiment-evidence-ledger.md} & Claim-by-claim methods,
-results, provenance, and limits \\
+11-test specification used by the report \\
+\texttt{baseline-v2/} \emph{(archive)} & Earlier numerical and
+historical witness evidence \\
+\texttt{EVIDENCE.md} & Claim-by-claim methods, results, provenance,
+archive checksum, and limits \\
 \end{longtable}
 }
 
@@ -2716,8 +2740,9 @@ representations. \emph{Symposium on theory of modeling and simulation},
 \CSLRightInline{{apack-clock contributors}. {apack-clock}: Three clock
 implementations, tests and build configuration. 2026.
 \url{https://github.com/spankyed/apack-clock/tree/82bd825ee63f9f72c7a0f692b3aab0563c77f481}.
-Current source revision 82bd825ee63f9f72c7a0f692b3aab0563c77f481;
-earlier experimental revisions are identified separately in Appendix A.}
+Implementation revision studied in this report:
+82bd825ee63f9f72c7a0f692b3aab0563c77f481; earlier experimental revisions
+are identified separately in Appendix A.}
 
 \bibitem[\citeproctext]{ref-apackcontract}
 \CSLLeftMargin{{[}3{]} }%
