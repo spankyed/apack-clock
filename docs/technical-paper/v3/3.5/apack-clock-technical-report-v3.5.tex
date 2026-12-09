@@ -285,10 +285,14 @@ execution?
 \subsection{When arithmetic changes the
 program}\label{when-arithmetic-changes-the-program}
 
-Consider this program, with \texttt{clock} supplied by a test driver:
+Choose \texttt{TestClock} from the testing entry point for the profile
+being examined. Start with a fresh driver at elapsed zero:
 
 \begin{Shaded}
 \begin{Highlighting}[]
+\KeywordTok{const}\NormalTok{ testClock }\OperatorTok{=} \KeywordTok{new} \FunctionTok{TestClock}\NormalTok{(\{ wall}\OperatorTok{:} \DecValTok{0}\NormalTok{ \})}
+\KeywordTok{const}\NormalTok{ \{ clock \} }\OperatorTok{=}\NormalTok{ testClock}
+\KeywordTok{const}\NormalTok{ trace}\OperatorTok{:} \DataTypeTok{string}\NormalTok{[] }\OperatorTok{=}\NormalTok{ []}
 \KeywordTok{let}\NormalTok{ cancelNested }\OperatorTok{=}\NormalTok{ () }\KeywordTok{=\textgreater{}}\NormalTok{ \{\}}
 \NormalTok{clock}\OperatorTok{.}\FunctionTok{after}\NormalTok{(}\FloatTok{0.1} \OperatorTok{+} \FloatTok{0.2}\OperatorTok{,}\NormalTok{ () }\KeywordTok{=\textgreater{}}\NormalTok{ \{}
 \NormalTok{  trace}\OperatorTok{.}\FunctionTok{push}\NormalTok{(}\StringTok{\textquotesingle{}compound\textquotesingle{}}\NormalTok{)}
@@ -522,7 +526,7 @@ test driver here allows already-queued native reactions to settle
 between callbacks; this limited barrier cannot resolve an external
 Promise or bring an infinite microtask chain to rest.
 
-The observed wall clock \(S\) retains the greatest finite wall value
+The observed wall value \(S\) retains the greatest finite wall value
 seen. A wall observation fails until the first finite reading;
 afterward, backward or non-finite readings do not reduce \(S\). This
 high-water policy makes observed deadline eligibility stable, but also
@@ -564,12 +568,16 @@ The principal transitions are:
   \textbf{Register duration:} validate, construct a due value with the
   selected arithmetic, and admit the entry.
 \item
+  \textbf{Register wall deadline:} validate the target and observe wall
+  time, promoting existing reached targets. Admit the new entry if its
+  target is at or below \(S\); otherwise retain it in \(U\).
+\item
   \textbf{Observe wall:} update \(S\), promote reached targets, assign
   priority, and update \(C\).
 \item
-  \textbf{Service turn:} while open and active, select the least
-  eligible admitted key, remove it before invoking its callback, and
-  reconcile afterward.
+  \textbf{Service turn:} if open and active, select the least eligible
+  admitted entry and remove it before invoking its callback. Dispatch at
+  most one callback per turn and reconcile afterward.
 \item
   \textbf{Cancel:} retire an existing entry idempotently; reconcile if
   ownership or the next wake changes.
@@ -629,12 +637,12 @@ limits}\label{observation-eligibility-and-information-limits}
 \subsection{Historical order from incomplete
 information}\label{historical-order-from-incomplete-information}
 
-Suppose the service observes only \((r,w)=(0,0)\) and \((100,200)\). Let
-wall history A be \(w(t)=t\) before \(t=25\) and \(w(t)=t+100\)
-afterward. Let history B have the same jump at \(t=75\). Both histories
-are nondecreasing and produce the same sampled endpoints. A wall target
-of 125 is crossed at 25 in A and 75 in B; an active-duration threshold
-of 50 lies between these times.
+Let \(r(t)=t\), with no suspension, and suppose the service observes
+only \((r,w)=(0,0)\) and \((100,200)\). Let wall history A be \(w(t)=t\)
+before \(t=25\) and \(w(t)=t+100\) afterward. Let history B have the
+same jump at \(t=75\). Both histories are nondecreasing and produce the
+same sampled endpoints. A wall target of 125 is crossed at 25 in A and
+75 in B; an active-duration threshold of 50 lies between these times.
 
 \begin{figure}
 \centering
@@ -666,13 +674,12 @@ thresholds were crossed.
 \subsection{When observation changes the
 program}\label{when-observation-changes-the-program}
 
-The converse distinction is equally important: the same source history
-can yield different eligibility histories when a service samples it
-differently. Consider a controller with \texttt{until(100)} pending and
-a duration turn already queued. The owner suspends it, changes the raw
-wall from 0 to 200, resumes, and changes the wall back to 0 before
-allowing the queued turn to run. All quantities are small integers;
-rounding plays no part.
+The same source history can yield different eligibility histories when a
+service samples it differently. Consider a controller with
+\texttt{until(100)} pending and a duration turn already queued. The
+owner suspends it, changes the raw wall from 0 to 200, resumes, and
+changes the wall back to 0 before allowing the queued turn to run. All
+quantities are small integers; rounding plays no part.
 
 \begin{longtable}[]{@{}
   >{\raggedright\arraybackslash}p{(\columnwidth - 2\tabcolsep) * \real{0.5000}}
@@ -1458,12 +1465,13 @@ conversion semantics.
 \textbf{Third, test relations between executions.} Useful
 transformations include adding empty callbacks without changing explicit
 advancement, deleting an admitted entry after a common observation,
-performing a zero-span pause, and repartitioning exact increments whose
-embedded sums are equal. Each relation needs a coupling: identical
-relevant observations, compatible callback effects, and the same
-numerical profile. A failing transformation must retain these
-assumptions during reduction and replay, so that a trajectory change is
-not confused with a legitimate changed observation.
+checking active-time identity across a zero-span pause, and
+repartitioning exact increments whose embedded sums are equal. Each
+relation needs a coupling: identical relevant observations, compatible
+callback effects, and the same numerical profile. A failing
+transformation must retain these assumptions during reduction and
+replay, so that a trajectory change is not confused with a legitimate
+changed observation.
 
 \textbf{Fourth, exercise external boundaries.} Lifecycle matrices should
 trigger abort, close, suspension, resume, head cancellation, and source
@@ -1601,8 +1609,8 @@ Advance completeness & Admitted endpoint; finite servicing;
 uninterrupted active interval \\
 First crossing & Monotone predicate on the declared trajectory and
 domain \\
-Zero-span identity & Preserve future mapping as well as the current
-reading \\
+Zero-span active-time identity & Equal authoritative samples; preserve
+the future active-time map as well as the current reading \\
 Exact partition endpoint & Equal embedded sums; trace equality needs
 further coupling \\
 Cleanup and ownership & Supported source behavior and reconciliation
@@ -2082,17 +2090,17 @@ instruction-level costs. Nearest projection also varies with magnitude:
 1.805 ms for subnormal values and 63.019 ms for the tested large inexact
 coordinates.
 
-The integrated workloads below report the median of three process
-medians; the artifact retains their full ranges.
+The table reports total times in milliseconds, summarized as the median
+of three process medians; the artifact retains their full ranges.
 
 \begin{longtable}[]{@{}
-  >{\raggedright\arraybackslash}p{(\columnwidth - 6\tabcolsep) * \real{0.2500}}
-  >{\raggedleft\arraybackslash}p{(\columnwidth - 6\tabcolsep) * \real{0.2500}}
-  >{\raggedleft\arraybackslash}p{(\columnwidth - 6\tabcolsep) * \real{0.2500}}
-  >{\raggedleft\arraybackslash}p{(\columnwidth - 6\tabcolsep) * \real{0.2500}}@{}}
+  >{\raggedright\arraybackslash}p{(\columnwidth - 6\tabcolsep) * \real{0.5596}}
+  >{\raggedleft\arraybackslash}p{(\columnwidth - 6\tabcolsep) * \real{0.1468}}
+  >{\raggedleft\arraybackslash}p{(\columnwidth - 6\tabcolsep) * \real{0.1468}}
+  >{\raggedleft\arraybackslash}p{(\columnwidth - 6\tabcolsep) * \real{0.1468}}@{}}
 \toprule\noalign{}
 \begin{minipage}[b]{\linewidth}\raggedright
-Integrated workload, total ms
+Integrated workload
 \end{minipage} & \begin{minipage}[b]{\linewidth}\raggedleft
 Default
 \end{minipage} & \begin{minipage}[b]{\linewidth}\raggedleft
@@ -2610,10 +2618,13 @@ This example isolates the inverse/forward distinction under nearest-even
 Number addition. The virtual wall trajectory specified in the report
 uses downward projection.
 
-The exact-profile distinction between elapsed and active time is:
+Run each driver example independently with a fresh \texttt{TestClock} at
+elapsed zero. In the exact profile, elapsed time includes suspension
+while active time excludes it:
 
 \begin{Shaded}
 \begin{Highlighting}[]
+\KeywordTok{const}\NormalTok{ t }\OperatorTok{=} \KeywordTok{new} \FunctionTok{TestClock}\NormalTok{(\{ wall}\OperatorTok{:} \DecValTok{0}\NormalTok{ \})}
 \ControlFlowTok{await}\NormalTok{ t}\OperatorTok{.}\FunctionTok{advance}\NormalTok{(}\DecValTok{10}\NormalTok{)}
 \NormalTok{t}\OperatorTok{.}\FunctionTok{suspend}\NormalTok{()}
 \ControlFlowTok{await}\NormalTok{ t}\OperatorTok{.}\FunctionTok{advance}\NormalTok{(}\DecValTok{20}\NormalTok{)}
@@ -2624,10 +2635,11 @@ The exact-profile distinction between elapsed and active time is:
 \end{Highlighting}
 \end{Shaded}
 
-The ordinary completion comparison is:
+The relative-duration completion comparison is:
 
 \begin{Shaded}
 \begin{Highlighting}[]
+\KeywordTok{const}\NormalTok{ t }\OperatorTok{=} \KeywordTok{new} \FunctionTok{TestClock}\NormalTok{(\{ wall}\OperatorTok{:} \DecValTok{0}\NormalTok{ \})}
 \ControlFlowTok{await}\NormalTok{ t}\OperatorTok{.}\FunctionTok{advance}\NormalTok{(}\FloatTok{0.1}\NormalTok{)}
 \ControlFlowTok{await}\NormalTok{ t}\OperatorTok{.}\FunctionTok{advance}\NormalTok{(}\FloatTok{0.2}\NormalTok{)}
 \KeywordTok{let}\NormalTok{ ran }\OperatorTok{=} \KeywordTok{false}
@@ -2653,7 +2665,7 @@ on a universal interpretation of decimal-looking literals.
 \CSLLeftMargin{{[}1{]} }%
 \CSLRightInline{R. Goldstein and A. Khan. A taxonomy of event time
 representations. \emph{Symposium on theory of modeling and simulation},
-Society for Modeling; Simulation International, 2017.
+{Society for Modeling and Simulation International}, 2017.
 \url{https://www.research.autodesk.com/app/uploads/2023/03/a-taxonomy-of-event.pdf_rec9EtQL7GI1lnpYF.pdf}.
 {SpringSim-TMS/DEVS}, 23--26 April 2017.}
 
@@ -2742,8 +2754,8 @@ documentation; accessed 7 December 2026.}
 \CSLLeftMargin{{[}14{]} }%
 \CSLRightInline{E. A. Lee and S. Tripakis. Modal models in {Ptolemy}.
 \emph{3rd international workshop on equation-based object-oriented
-modeling languages and tools}, vol. 47, pp. 11--21, Linkoping University
-Electronic Press, 2010.
+modeling languages and tools}, vol. 47, pp. 11--21, {Linköping
+University Electronic Press}, 2010.
 \url{https://ptolemy.berkeley.edu/projects/chess/pubs/700/paper.pdf}.}
 
 \bibitem[\citeproctext]{ref-simpy}
@@ -2845,8 +2857,8 @@ Published online 12 April 2011; issue published August 2012.}
 \bibitem[\citeproctext]{ref-chen1998}
 \CSLLeftMargin{{[}28{]} }%
 \CSLRightInline{T. Y. Chen, S. C. Cheung, and S. M. Yiu. Metamorphic
-testing: A new approach for generating next test cases. Department of
-Computer Science, The Hong Kong University of Science; Technology,
+testing: A new approach for generating next test cases. {Department of
+Computer Science, The Hong Kong University of Science and Technology},
 HKUST-CS98-01, 1998.
 \url{https://www.cse.ust.hk/~scc/publ/CS98-01-metamorphictesting.pdf}. A
 copy was deposited as arXiv:2002.12543 in 2020; the technical report is

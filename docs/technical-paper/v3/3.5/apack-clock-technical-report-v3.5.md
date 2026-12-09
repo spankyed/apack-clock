@@ -50,11 +50,15 @@ controller removes duplicated scheduling logic. It leaves a separate
 question: does the test driver supply the right observations at the
 right points in the execution?
 
-## When arithmetic changes the program
+## 1.1 When arithmetic changes the program
 
-Consider this program, with `clock` supplied by a test driver:
+Choose `TestClock` from the testing entry point for the profile being
+examined. Start with a fresh driver at elapsed zero:
 
 ``` typescript
+const testClock = new TestClock({ wall: 0 })
+const { clock } = testClock
+const trace: string[] = []
 let cancelNested = () => {}
 clock.after(0.1 + 0.2, () => {
   trace.push('compound')
@@ -78,7 +82,7 @@ timing environment for another, we therefore need to know which
 arithmetic and source properties the application relies on. Matching
 method names cannot establish that relationship.
 
-## Conformance, adequacy, and usability
+## 1.2 Conformance, adequacy, and usability
 
 Three questions guide the analysis. **Conformance** asks whether an
 implementation satisfies its specified behavior. **Adequacy** asks
@@ -103,7 +107,7 @@ examine their interaction through controlled source histories, numerical
 boundary checks, a composed request client, and comparison with an
 independently designed clock.
 
-## Scope and contribution
+## 1.3 Scope and contribution
 
 The report develops a family of temporal contracts, explains numerical
 and information limits through small counterexamples, and evaluates a
@@ -230,7 +234,7 @@ connects an implementation’s behavior to an abstract specification
 
 # 3. Time domains and a small operational model
 
-## Sources, observations, and owners
+## 3.1 Sources, observations, and owners
 
 The service reads raw monotonic time $r$ and raw wall time $w$ through
 separate source calls. The calls are ordered; the samples need not be
@@ -272,7 +276,7 @@ allows already-queued native reactions to settle between callbacks; this
 limited barrier cannot resolve an external Promise or bring an infinite
 microtask chain to rest.
 
-The observed wall clock $S$ retains the greatest finite wall value seen.
+The observed wall value $S$ retains the greatest finite wall value seen.
 A wall observation fails until the first finite reading; afterward,
 backward or non-finite readings do not reduce $S$. This high-water
 policy makes observed deadline eligibility stable, but also preserves
@@ -282,7 +286,7 @@ Applications that need corrected civil time must account for this
 policy. A wall deadline here denotes an absolute millisecond target;
 recurring calendar rules and time zones lie outside the interface.
 
-## State and transitions
+## 3.2 State and transitions
 
 Use a state
 
@@ -308,11 +312,14 @@ The principal transitions are:
 
 - **Register duration:** validate, construct a due value with the
   selected arithmetic, and admit the entry.
+- **Register wall deadline:** validate the target and observe wall time,
+  promoting existing reached targets. Admit the new entry if its target
+  is at or below $S$; otherwise retain it in $U$.
 - **Observe wall:** update $S$, promote reached targets, assign
   priority, and update $C$.
-- **Service turn:** while open and active, select the least eligible
-  admitted key, remove it before invoking its callback, and reconcile
-  afterward.
+- **Service turn:** if open and active, select the least eligible
+  admitted entry and remove it before invoking its callback. Dispatch at
+  most one callback per turn and reconcile afterward.
 - **Cancel:** retire an existing entry idempotently; reconcile if
   ownership or the next wake changes.
 - **Suspend:** freeze active accounting, observe unresolved wall
@@ -362,14 +369,14 @@ remains beyond the results established here.
 
 # 4. Observation, eligibility, and information limits
 
-## Historical order from incomplete information
+## 4.1 Historical order from incomplete information
 
-Suppose the service observes only $(r,w)=(0,0)$ and $(100,200)$. Let
-wall history A be $w(t)=t$ before $t=25$ and $w(t)=t+100$ afterward. Let
-history B have the same jump at $t=75$. Both histories are nondecreasing
-and produce the same sampled endpoints. A wall target of 125 is crossed
-at 25 in A and 75 in B; an active-duration threshold of 50 lies between
-these times.
+Let $r(t)=t$, with no suspension, and suppose the service observes only
+$(r,w)=(0,0)$ and $(100,200)$. Let wall history A be $w(t)=t$ before
+$t=25$ and $w(t)=t+100$ afterward. Let history B have the same jump at
+$t=75$. Both histories are nondecreasing and produce the same sampled
+endpoints. A wall target of 125 is crossed at 25 in A and 75 in B; an
+active-duration threshold of 50 lies between these times.
 
 ![Two constructed histories produce identical observed endpoints but reverse the historical order of a wall crossing and a duration threshold. Interior paths are not observed by the scheduler.](figures/indistinguishable-histories.png)
 
@@ -394,15 +401,14 @@ recover when the jump occurred. Dispatch is a further question: no
 callback may have been serviced between the samples, even though both
 thresholds were crossed.
 
-## When observation changes the program
+## 4.2 When observation changes the program
 
-The converse distinction is equally important: the same source history
-can yield different eligibility histories when a service samples it
-differently. Consider a controller with `until(100)` pending and a
-duration turn already queued. The owner suspends it, changes the raw
-wall from 0 to 200, resumes, and changes the wall back to 0 before
-allowing the queued turn to run. All quantities are small integers;
-rounding plays no part.
+The same source history can yield different eligibility histories when a
+service samples it differently. Consider a controller with `until(100)`
+pending and a duration turn already queued. The owner suspends it,
+changes the raw wall from 0 to 200, resumes, and changes the wall back
+to 0 before allowing the queued turn to run. All quantities are small
+integers; rounding plays no part.
 
 | Resumption rule                                     | Effect of the transient crossing                                         |
 |:----------------------------------------------------|:-------------------------------------------------------------------------|
@@ -441,7 +447,7 @@ not the universal superiority of immediate observation.
 
 # 5. Numerical contracts across three profiles
 
-## Representation and arithmetic
+## 5.1 Representation and arithmetic
 
 Let $u=2^{-1074}$ milliseconds. Every finite binary64 input $x$ has an
 exact integer embedding $E(x)=x/u$, identifying the two zero signs for
@@ -486,7 +492,7 @@ therefore changes arithmetic after input conversion, not the caller’s
 evaluation of an expression such as `0.1 + 0.2`
 \[[3](#ref-apackcontract)\].
 
-## An incompatible combination of promises
+## 5.2 An incompatible combination of promises
 
 Consider a proposed driver with an exact persistent coordinate $T$,
 exact advancement $T'=T+E(d)$, and public observation $P_D(T)$ or
@@ -514,7 +520,7 @@ The impossibility concerns this combination of deadline construction,
 exact advancement, and projection. The Number and exact designs below
 resolve the conflict by changing different premises.
 
-## Number advancement: preserve the rounded duration target
+## 5.3 Number advancement: preserve the rounded duration target
 
 Let $T$ be the current exact driver coordinate, $r=P_D(T)$, and
 $q=M(r)\oplus d$. Define $X(q)$ as the least admitted exact coordinate
@@ -546,7 +552,7 @@ require a raw reading of $2^{53}+2$. That extension belongs to the
 active-target contract; it would be an overshoot under an
 exact-increment contract.
 
-## Exact advancement: preserve the supplied increment
+## 5.4 Exact advancement: preserve the supplied increment
 
 The exact profile uses $q=A+E(d)$ and freezes $T'=T+E(d)$.
 
@@ -590,7 +596,7 @@ exact driver preserves that increment itself. Each rule follows from a
 different preservation requirement; an exact internal coordinate alone
 does not choose among them.
 
-## Relative wall expressions retain the caller’s rounding
+## 5.5 Relative wall expressions retain the caller’s rounding
 
 Exact duration construction does not make `until(now() + d)`
 interchangeable with `after(d)`. In both deadline-capable drivers the
@@ -621,7 +627,7 @@ components. The wall trajectory remains fixed unless the caller
 explicitly changes it. Relative waits express active-duration
 requirements; retained wall targets express absolute-time requirements.
 
-## Equal input information can still produce different arithmetic
+## 5.6 Equal input information can still produce different arithmetic
 
 A richer adapter is not the only reason exact arithmetic can matter.
 Give ordinary Number-only sources to two production controllers.
@@ -639,7 +645,7 @@ deadline-construction and eligibility rules. Source capability and
 arithmetic preservation are independent dimensions of a temporal
 contract.
 
-## Finite domains and overflow
+## 5.7 Finite domains and overflow
 
 The exact scheduler caps admitted duration deadlines and virtual
 monotonic endpoints at the exact embedding of `Number.MAX_VALUE`. Its
@@ -719,7 +725,7 @@ proof.
 
 # 7. Faithful virtual progression
 
-## Inversion does not establish the first crossing
+## 7.1 Inversion does not establish the first crossing
 
 Let $W=1{,}700{,}000{,}000{,}000$ and $w=W+0.5$. Under nearest-even
 Number addition, `(w - W)` is `0.5`, yet `W + 0.4999 >= w` is true. The
@@ -744,7 +750,7 @@ the later point can change which callback observes eligibility first or
 cancels another entry. “Never runs early” is only a safety property; it
 does not establish this stronger progression contract.
 
-## Boundary certificates and closed-form crossings
+## 7.2 Boundary certificates and closed-form crossings
 
 For fixed finite Number anchors, rounded addition and subtraction are
 order-preserving on the admitted domain. Therefore $M(r)$ is
@@ -781,7 +787,7 @@ high-water eligibility and deliberately non-finite sources require
 separate branches. The equivalence does not justify an inverse under a
 different rounding policy.
 
-## Preserve the trajectory being searched
+## 7.3 Preserve the trajectory being searched
 
 A locally correct search cannot repair an event-dependent source
 trajectory. If a driver rebases floating anchors after each internal
@@ -811,7 +817,7 @@ extend `drain()`’s endpoint. These qualifications exclude an
 unconditional promise about extra `until()` observations across wall
 jumps or differently partitioned active-target advances.
 
-## Driver grouping and interruption
+## 7.4 Driver grouping and interruption
 
 A fixed endpoint does not make an entire advancing call transactional. A
 callback may already have run before a later callback throws, a dispatch
@@ -838,7 +844,7 @@ separate validation. Experiment B checks grouping, continuation, and
 predecessor conditions, distinguishing rejected operations from
 committed partial progress.
 
-## Stateful numerical evidence
+## 7.5 Stateful numerical evidence
 
 Experiment B exercises 210 duration-boundary histories: 70 per profile,
 combining ten starting magnitudes and seven durations. Each history
@@ -912,7 +918,7 @@ identifies the finite domains, source revisions, and results.
 
 # 8. Source capability and lifecycle are part of fidelity
 
-## Public observations are not always scheduling authority
+## 8.1 Public observations are not always scheduling authority
 
 For an ordinary exact-profile source, every raw Number reading is
 embedded through $E$. Its virtual companion instead registers an
@@ -939,7 +945,7 @@ controller code does not make its traces universally interchangeable
 with production traces: arithmetic precision cannot supply missing
 physical source information.
 
-## A correspondence that does preserve exact execution
+## 8.2 A correspondence that does preserve exact execution
 
 Let one exact controller receive a finite Number sample $r_i$ at its
 $i$th authoritative read. Let another receive exactly $E(r_i)$ through
@@ -997,7 +1003,7 @@ identify both zeros, provided consumers and their effects also respect
 that equivalence. A2 starts at positive zero and remains within that
 domain.
 
-## Generated correspondence evidence
+## 8.3 Generated correspondence evidence
 
 Experiment A1 executes 64 seeded legal histories twice, once with
 ordinary Number samples and once with independent radix-2 embeddings of
@@ -1030,7 +1036,7 @@ interpreted as universal profile equivalence. Generator code, seeds,
 complete normalized histories, and domain restrictions accompany the
 results.
 
-## Registration ownership and finite reentry
+## 8.4 Registration ownership and finite reentry
 
 The controller guards reconciliation before disarming an existing timer
 and throughout injected registration and cancellation. Nested controller
@@ -1099,13 +1105,13 @@ semantics.
 
 **Third, test relations between executions.** Useful transformations
 include adding empty callbacks without changing explicit advancement,
-deleting an admitted entry after a common observation, performing a
-zero-span pause, and repartitioning exact increments whose embedded sums
-are equal. Each relation needs a coupling: identical relevant
-observations, compatible callback effects, and the same numerical
-profile. A failing transformation must retain these assumptions during
-reduction and replay, so that a trajectory change is not confused with a
-legitimate changed observation.
+deleting an admitted entry after a common observation, checking
+active-time identity across a zero-span pause, and repartitioning exact
+increments whose embedded sums are equal. Each relation needs a
+coupling: identical relevant observations, compatible callback effects,
+and the same numerical profile. A failing transformation must retain
+these assumptions during reduction and replay, so that a trajectory
+change is not confused with a legitimate changed observation.
 
 **Fourth, exercise external boundaries.** Lifecycle matrices should
 trigger abort, close, suspension, resume, head cancellation, and source
@@ -1183,7 +1189,7 @@ transformation scope and contract-relative equivalence claims (§11.2).
 Specification completeness and oracle independence require separate
 evidence.
 
-## Relational laws worth standardizing
+## 9.1 Relational laws worth standardizing
 
 | Law                                  | Required qualification                                                                                                                                      |
 |:-------------------------------------|:------------------------------------------------------------------------------------------------------------------------------------------------------------|
@@ -1194,7 +1200,7 @@ evidence.
 | Resumption checkpoint                | Actual open transition; unresolved wall deadlines; supported normal completion; admission before return, with dispatch deferred                             |
 | Advance completeness                 | Admitted endpoint; finite servicing; uninterrupted active interval                                                                                          |
 | First crossing                       | Monotone predicate on the declared trajectory and domain                                                                                                    |
-| Zero-span identity                   | Preserve future mapping as well as the current reading                                                                                                      |
+| Zero-span active-time identity       | Equal authoritative samples; preserve the future active-time map as well as the current reading                                                             |
 | Exact partition endpoint             | Equal embedded sums; trace equality needs further coupling                                                                                                  |
 | Cleanup and ownership                | Supported source behavior and reconciliation boundaries                                                                                                     |
 | Conditional progress                 | Authoritative eligibility; continued fair servicing; finite callbacks, asynchronous work, and reconciliation; no cancellation, closure, or indefinite pause |
@@ -1208,7 +1214,7 @@ progress.
 
 # 10. Composition: a request client across temporal environments
 
-## The consumer and its contract
+## 10.1 The consumer and its contract
 
 Experiment C asks whether one request client can retain its logic as the
 environment changes how time and external events are controlled. The
@@ -1241,7 +1247,7 @@ Together, these checks specify the application properties studied here;
 arbitrary network behavior and other asynchronous consumers remain
 outside their scope.
 
-## Controlled execution, replay, and exploration
+## 10.2 Controlled execution, replay, and exploration
 
 Five controlled scenarios run under all three clocks: timeout followed
 by retry success and a stale first reply; abort during backoff; closure
@@ -1323,7 +1329,7 @@ and usability for a population of developers require different evidence.
 
 # 11. Conformance and historical counterexamples
 
-## Implementation checks
+## 11.1 Implementation checks
 
 At the current source revision, the source-matched verification records
 report 415 passing Node tests and six skips on macOS with Node v24.16.0.
@@ -1353,7 +1359,7 @@ evidence remains archived at its own revisions; Appendix A separates
 these records. Test-runner totals, generated histories, boundary
 certificates, and mutation outcomes are different evidence units.
 
-## What mutation testing establishes
+## 11.2 What mutation testing establishes
 
 Mutation evidence depends on the transformations generated and the
 exceptions permitted \[[37](#ref-strykermetrics)\]. The maintained
@@ -1374,7 +1380,7 @@ justification. Acceptance differs from a raw 100% score, and neither
 establishes specification completeness or oracle independence. Appendix
 A retains the per-profile statuses and scores.
 
-## Three failures that motivate the contract
+## 11.3 Three failures that motivate the contract
 
 These numerical reproductions compare the historical revisions with the
 archived A–F baseline identified in Appendix A. They illustrate general
@@ -1424,7 +1430,7 @@ reproduced. Independent lifecycle probes also pass at the A–F baseline,
 as do extreme wall-overflow witnesses for both deadline-capable
 profiles. The numerical artifact records the exact overflow operands.
 
-## Transfer to an independently designed time service
+## 11.4 Transfer to an independently designed time service
 
 Experiment E compares the three apack-clock drivers, pinned orderings,
 and an isolated `@sinonjs/fake-timers` 15.5.0 clock. Sinon uses
@@ -1509,7 +1515,7 @@ exhaustion. Heap lengths must be below $2^{31}$. The loop uses
 half-length, so its shifts are safe under this bound without a stricter
 $2^{30}$ limit.
 
-## Host wake plans and ownership
+## 12.1 Host wake plans and ownership
 
 Experiment D1 delivers each controller’s own timer requests under two
 models: at the requested raw deadline, or 0.25 ms later. Early and stale
@@ -1541,7 +1547,7 @@ cancellations. Recorded source hashes identify the ablation. It isolates
 the cause of the extra timer operations, but does not measure a
 proportional speedup or detection of a held-out defect.
 
-## Synchronous promotion backlogs
+## 12.2 Synchronous promotion backlogs
 
 Experiment D2 fixes its matrix before collection: pending counts
 $n=128,4096,32768$, independently varied newly reached counts $k$, and
@@ -1593,7 +1599,7 @@ see the same abstract state. Accurate cost documentation and
 workload-based sizing are warranted; small backlogs alone do not call
 for another architecture.
 
-## Representation and integrated workload costs
+## 12.3 Representation and integrated workload costs
 
 Experiment F separates embedding, exact arithmetic, projection, ordinary
 and equal-information exact sources, repeated and changing observations,
@@ -1615,10 +1621,10 @@ instruction-level costs. Nearest projection also varies with magnitude:
 1.805 ms for subnormal values and 63.019 ms for the tested large inexact
 coordinates.
 
-The integrated workloads below report the median of three process
-medians; the artifact retains their full ranges.
+The table reports total times in milliseconds, summarized as the median
+of three process medians; the artifact retains their full ranges.
 
-| Integrated workload, total ms                                                     | Default | Deadline |  Exact |
+| Integrated workload                                                               | Default | Deadline |  Exact |
 |:----------------------------------------------------------------------------------|--------:|---------:|-------:|
 | 50,000 active reads; ordinary changing Number inputs                              |   1.845 |    2.242 | 32.507 |
 | Register 4,096 waits; cancel alternate entries                                    |   1.074 |    1.025 |  2.588 |
@@ -1679,7 +1685,7 @@ preservation independently.
 
 # 13. Implications, limitations, and research direction
 
-## Choosing a profile is part of program meaning
+## 13.1 Choosing a profile is part of program meaning
 
 For ordinary duration-based application code, the default profile
 exposes the narrowest capability and has the smallest measured
@@ -1719,7 +1725,7 @@ a trajectory changed by rebasing. A correctly calculated wake can lose
 its cancellation handle during reentrant registration. Correctness at
 one boundary does not settle the next.
 
-## Exact scheduling, measurement, and units
+## 13.2 Exact scheduling, measurement, and units
 
 An exact scheduler can dispatch between two instants whose public
 `monotonic()` readings are identical. Subtracting those readings can
@@ -1746,7 +1752,7 @@ nanosecond counts and permits subtraction before conversion
 precision lost before admission remains lost. Exact representation,
 source resolution, and physical accuracy are separate properties.
 
-## What the evidence establishes
+## 13.3 What the evidence establishes
 
 The contribution is a specification and conformance case study at the
 boundary where application code observes time and schedules work. It
@@ -1797,7 +1803,7 @@ capture, queue growth, allocation patterns, and engine representation.
 Driver timings include native asynchronous barriers. Uncontrolled I/O
 remains outside the tested relationship between timing environments.
 
-## Toward a research paper
+## 13.4 Toward a research paper
 
 An archival paper would be strengthened most by an independently
 specified executable contract shared across implementations, an
@@ -1840,7 +1846,7 @@ implementation decision under examination.
 
 # Appendix A. Reproducibility and evidence ledger
 
-## Source identities and study scope
+## A.1 Source identities and study scope
 
 | Role                                                             | Full revision                              |
 |:-----------------------------------------------------------------|:-------------------------------------------|
@@ -1870,7 +1876,7 @@ alone do not establish exact launched browser builds. The audit
 validates the recorded evidence rather than claiming a fresh local
 browser or mutation run.
 
-## Current functional evidence
+## A.2 Current functional evidence
 
 | Evidence                    | Result and unit                                                                                     |
 |:----------------------------|:----------------------------------------------------------------------------------------------------|
@@ -1909,7 +1915,7 @@ specification tests are recorded in the handoff, not substituted for the
 canonical eleven. Ambient-timer negative-control elapsed samples are
 incidental observations, not benchmark results.
 
-## Supplied implementation and mutation evidence
+## A.3 Supplied implementation and mutation evidence
 
 The handoff contains 24 manifest-listed files; all checksums pass. All
 24 identified apack-clock source files match the exact current Git
@@ -1939,7 +1945,7 @@ earlier completed run 48222415179 remains separately attributed to its
 earlier revision \[[43](#ref-apackverification)\]. Local verification
 and hosted CI are distinct evidence.
 
-## Reproduction
+## A.4 Reproduction
 
 The package contains report sources, figures, scripts, models, raw
 traces, audit results, and manifests. It obtains Git checkouts and
@@ -2006,9 +2012,12 @@ This example isolates the inverse/forward distinction under nearest-even
 Number addition. The virtual wall trajectory specified in the report
 uses downward projection.
 
-The exact-profile distinction between elapsed and active time is:
+Run each driver example independently with a fresh `TestClock` at
+elapsed zero. In the exact profile, elapsed time includes suspension
+while active time excludes it:
 
 ``` typescript
+const t = new TestClock({ wall: 0 })
 await t.advance(10)
 t.suspend()
 await t.advance(20)
@@ -2018,9 +2027,10 @@ await t.advance(5)
 // elapsed() === 35; clock.monotonic() === 15
 ```
 
-The ordinary completion comparison is:
+The relative-duration completion comparison is:
 
 ``` typescript
+const t = new TestClock({ wall: 0 })
 await t.advance(0.1)
 await t.advance(0.2)
 let ran = false
@@ -2043,7 +2053,8 @@ on a universal interpretation of decimal-looking literals.
 <span class="csl-left-margin">\[1\]
 </span><span class="csl-right-inline">R. Goldstein and A. Khan. A
 taxonomy of event time representations. *Symposium on theory of modeling
-and simulation*, Society for Modeling; Simulation International, 2017.
+and simulation*, Society for Modeling and Simulation International,
+2017.
 <https://www.research.autodesk.com/app/uploads/2023/03/a-taxonomy-of-event.pdf_rec9EtQL7GI1lnpYF.pdf>.
 SpringSim-TMS/DEVS, 23–26 April 2017.</span>
 
@@ -2177,7 +2188,7 @@ documentation; accessed 7 December 2026.</span>
 </span><span class="csl-right-inline">E. A. Lee and S. Tripakis. Modal
 models in Ptolemy. *3rd international workshop on equation-based
 object-oriented modeling languages and tools*, vol. 47, pp. 11–21,
-Linkoping University Electronic Press, 2010.
+Linköping University Electronic Press, 2010.
 <https://ptolemy.berkeley.edu/projects/chess/pubs/700/paper.pdf>.</span>
 
 </div>
@@ -2331,7 +2342,7 @@ Published online 12 April 2011; issue published August 2012.</span>
 </span><span class="csl-right-inline">T. Y. Chen, S. C. Cheung, and S.
 M. Yiu. Metamorphic testing: A new approach for generating next test
 cases. Department of Computer Science, The Hong Kong University of
-Science; Technology, HKUST-CS98-01, 1998.
+Science and Technology, HKUST-CS98-01, 1998.
 <https://www.cse.ust.hk/~scc/publ/CS98-01-metamorphictesting.pdf>. A
 copy was deposited as arXiv:2002.12543 in 2020; the technical report is
 dated 1998.</span>
