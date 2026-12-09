@@ -235,7 +235,7 @@ relies on these four contracts:
 
 ## Requirements & installing
 
-- **Runtime:** Node `>= 24.12.0`, or any browser / Web Worker with `performance.now`, `MessageChannel`, and `AbortSignal`.
+- **Runtime:** Node `>= 24.12.0`, or a modern browser / Web Worker with `performance.now()`, `MessageChannel`, and `AbortSignal`. The testing and exact entries also require native `BigInt` and the corresponding 64-bit binary-data APIs.
 - **Types:** TypeScript `>= 5.7` (tested against `ES2023` consumers with `skipLibCheck: false` and no `ESNext.Disposable`).
 
 ```bash
