@@ -36,16 +36,19 @@ and this file holds internal design details, vocabulary, proof-domain bounds, an
   - `tests/support/conformance.ts`, `tests/support/registration-lifecycle.ts`, `tests/support/checked-sources.ts`,
     `tests/support/numerical-oracle.ts`, `tests/support/numerical-corpus.ts`, and `tests/support/orderings-compat.ts`
     hold shared conformance & stopping-state invariants, reentrant registration/cancellation lifecycle checks, the
-    assume–guarantee source monitor, an independent numerical boundary oracle and rational-certified
-    multi-suspend/continuation/competing-candidate corpus (without importing production arithmetic helpers), and a
-    pinned `@apackdev/orderings` common-profile compatibility fixture run against both `Number`-based variants.
+    assume–guarantee source monitor, an independent numerical boundary oracle (with explicit profile-specific positive
+    wall-overflow policies) and rational-certified multi-suspend/continuation/competing-candidate corpus (with an
+    explicit black-box observation protocol, `HarnessScopeError` vs `CorpusFailureIdentity` separation, passive-spy
+    coupled `ClockController` witnesses, and bit-exact serialized trace replay — importing zero production arithmetic
+    helpers), and a pinned `@apackdev/orderings` common-profile compatibility fixture run against both `Number`-based
+    variants.
   - `tests/deadline-clock/` holds the deadline-clock variant specs plus the cross-variant differential conformance
     suite (`differential.spec.ts`).
   - `tests/exact-clock/` holds the exact-clock unit, contract, rational-oracle model, bounded-proof, testing, and
     worker suites (`exact.spec.ts`, `exact-contract.spec.ts`, etc.).
   - Variant scoping uses `CLOCK_VARIANT=clock|deadline-clock|exact-clock|all` in `vitest.config.ts`,
     `stryker.config.mjs`, and `.github/workflows/ci.yml`.
-- `docs/temporal-contract.md` is the canonical contract; `docs/wont-do/` records intentionally declined optimizations and revisit triggers.
+- `docs/temporal-contract.md` is the canonical contract; `docs/wont-do/` records intentionally declined optimizations, design alternatives, and revisit triggers.
 - `scripts/` is what CI and a release run: build determinism, size ceilings, and deterministic complexity/resource
   checks (`package-check.mjs`), consumer runtime + TS 5.7 ES2023 typecheck smoke (`package-smoke.mjs`), `publint` +
   `attw` (`package-lint.mjs`), the check that no workflow publishes to npm (`workflows-check.mjs`), and the

@@ -1,7 +1,7 @@
 {
   "name": "@apackdev/clock",
   "version": "0.1.0",
-  "description": "A clock a program is handed: something to run after this long, and the time it is, on one queue and one timer.",
+  "description": "Dependency-injected JavaScript clocks and deterministic virtual-time drivers (duration, wall-deadline, and experimental exact profiles) on one timer.",
   "private": true,
   "license": "MIT OR Apache-2.0",
   "type": "module",
