@@ -1,6 +1,6 @@
 name: packages
 
-# **The package as apack consumes it: packed once per commit and published on a GitHub prerelease, never on npm.**
+# **The package as apack consumes it: packed once per commit and published on a GitHub prerelease (never published to npm by CI).**
 # Each `master` commit whose CI passed gets a prerelease, `pkg-<commit>`, holding `apackdev-clock-<version>.tgz` as
 # `npm pack` writes it (`prepack` builds dist/ afresh) and a `SHA256SUMS` of it. apack installs the package by the
 # asset's URL and pins it by commit, and its lockfile keeps the bytes' integrity, so it needs no checkout of this
@@ -93,7 +93,7 @@ jobs:
         working-directory: out
         run: |
           tag="pkg-$COMMIT"
-          notes="@apackdev/clock as \`npm pack\` packs $COMMIT, with its SHA256SUMS: what apack installs by URL. Never on npm, and never replaced."
+          notes="@apackdev/clock as \`npm pack\` packs $COMMIT, with its SHA256SUMS: commit-pinned tarball prerelease, never replaced."
           if ! gh release view "$tag" > /dev/null 2>&1; then
             gh release create "$tag" "$FILE" SHA256SUMS --target "$COMMIT" --prerelease --latest=false \
               --title "@apackdev/clock at ${COMMIT:0:7}" --notes "$notes"
