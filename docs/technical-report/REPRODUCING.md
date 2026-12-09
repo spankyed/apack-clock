@@ -1,6 +1,6 @@
 # Reproducing Report v3.5
 
-This guide routes to every study reported in [`report.pdf`](report.pdf) / [`report.md`](report.md): current functional refreshes and Study R at `82bd825`, audits of the immutable [`report-v3.5`](https://github.com/spankyed/apack-clock/releases/tag/report-v3.5) evidence archive, retained historical A–F and v2 baseline studies at `eaf482a`, and the single-source report build.
+This guide routes to every study reported in [`report.pdf`](report.pdf) / [`report.md`](report.md): current functional refreshes and Study R at `82bd825`, audits of the v3.5 reproducibility archive, retained historical A–F and v2 baseline studies at `eaf482a`, and the single-source report build.
 
 All maintained experiment entry points write new outputs beneath [`experiments/results/`](experiments/README.md) (gitignored) or an explicit `--out` path so committed files and unpacked reference evidence are never overwritten.
 
@@ -8,7 +8,7 @@ All maintained experiment entry points write new outputs beneath [`experiments/r
 
 - **Runtime:** Node `>= 24.12.0` (native TypeScript stripping; recorded independent Linux runs used Node `v24.22.3` / V8 `13.6.233.17-node.63`; supplied macOS verification used Node `v24.16.0`), Python `>= 3.12` (standard library for oracles/wrappers).
 - **Report build:** Pandoc (with citeproc) and Tectonic or XeLaTeX; figure regeneration additionally requires Matplotlib and NumPy.
-- **Immutable reference evidence:** Download and verify [`apack-clock-report-v3.5-reproducibility.zip`](https://github.com/spankyed/apack-clock/releases/download/report-v3.5/apack-clock-report-v3.5-reproducibility.zip) (`SHA-256: e257898ae12aa258bd77ed46b94e0594797cac33fb138f70837dae93b6bf5195`) from release [`report-v3.5`](https://github.com/spankyed/apack-clock/releases/tag/report-v3.5) and unpack it to `/absolute/report-v3.5-archive/apack-clock-report-v3.5`.
+- **Reference evidence archive:** Unpack the verified v3.5 reproducibility package `apack-clock-report-v3.5-reproducibility.zip` (`SHA-256: e257898ae12aa258bd77ed46b94e0594797cac33fb138f70837dae93b6bf5195`; release publication pending final report wrap-up) to `/absolute/report-v3.5-archive/apack-clock-report-v3.5`.
 
 | Role | Commit / version |
 |---|---|
@@ -65,9 +65,9 @@ node docs/technical-report/experiments/scripts/r-resumption-observations.mjs \
 
 Runs 24 paired cases (4 servicing states × 3 wall histories × 2 deadline-capable profiles × 2 policies = 48 executions) with passive source readers and post-outcome wall probes.
 
-## 4. Auditing the immutable `report-v3.5` archive
+## 4. Auditing the v3.5 reproducibility archive
 
-From the unpacked `apack-clock-report-v3.5/` directory of the [`report-v3.5`](https://github.com/spankyed/apack-clock/releases/tag/report-v3.5) release:
+From the unpacked `apack-clock-report-v3.5/` directory of the reproducibility archive:
 
 ```sh
 shasum -a 256 -c SHA256SUMS

@@ -17,14 +17,13 @@ Research draft v3.5 · 9 December 2026 · Not peer reviewed
 - **[`experiments/README.md`](experiments/README.md)** — Index of all executable study runners, independent oracles, and canonical [Experiment C](experiments/experiment-c/README.md).
 - **[`build_report.py`](build_report.py)** — Single-source report builder (uses committed figures in [`assets/`](assets/) by default; requires Pandoc and Tectonic or XeLaTeX).
 
-## Immutable reproducibility archive
+## Reproducibility archive
 
-The complete 424-file v3.5 research package — including all 298 raw evidence files, 39 independent audit/research records, 25 retained v2 baseline files, historical diagnostic scripts, upstream source notices, and full `SHA256SUMS` — is archived unchanged on GitHub Releases:
+The complete 424-file v3.5 research package — including all 298 raw evidence files, 39 independent audit/research records, 25 retained v2 baseline files, historical diagnostic scripts, upstream source notices, and full `SHA256SUMS` — is identified by:
 
-- **Release:** [`report-v3.5`](https://github.com/spankyed/apack-clock/releases/tag/report-v3.5)
-- **Archive:** [`apack-clock-report-v3.5-reproducibility.zip`](https://github.com/spankyed/apack-clock/releases/download/report-v3.5/apack-clock-report-v3.5-reproducibility.zip) (`4,635,774` bytes)
+- **Archive:** `apack-clock-report-v3.5-reproducibility.zip` (`4,635,774` bytes)
 - **Archive SHA-256:** `e257898ae12aa258bd77ed46b94e0594797cac33fb138f70837dae93b6bf5195`
-- **Checksums:** [`SHA256SUMS`](https://github.com/spankyed/apack-clock/releases/download/report-v3.5/SHA256SUMS)
+- **Publication status:** Pending final GitHub Release publication once remaining report edits conclude (earlier repository report snapshots remain preserved in Git history).
 
 ## Primary source revisions
 

@@ -10,7 +10,7 @@ Canonical Experiment C consumer, strengthened independent trace monitor, runner,
 
 ## Distinction from separately supplied repository C evidence
 
-This canonical report harness has **11 specification tests** and is pinned to `@apackdev/orderings` `625ed74e77a7a8bb56bd87fdca8a1590a1be3f64` (refreshed at `apack-clock` `82bd825ee63f9f72c7a0f692b3aab0563c77f481` in `evidence/current/C/` of the [`report-v3.5`](https://github.com/spankyed/apack-clock/releases/tag/report-v3.5) archive). The earlier 8-test repository runner at `apack-orderings` `d7f987bf98c8fa626bfd4025f72585178e6c72d3` is preserved separately in `evidence/handoff/` and is not substituted for this suite.
+This canonical report harness has **11 specification tests** and is pinned to `@apackdev/orderings` `625ed74e77a7a8bb56bd87fdca8a1590a1be3f64` (refreshed at `apack-clock` `82bd825ee63f9f72c7a0f692b3aab0563c77f481` in `evidence/current/C/` of the v3.5 reproducibility archive). The earlier 8-test repository runner at `apack-orderings` `d7f987bf98c8fa626bfd4025f72585178e6c72d3` is preserved separately in `evidence/handoff/` and is not substituted for this suite.
 
 ## Running
 

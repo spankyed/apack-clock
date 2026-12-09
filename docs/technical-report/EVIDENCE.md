@@ -1,10 +1,10 @@
 # Experiment Evidence Ledger (Report v3.5)
 
-This ledger maps each study and claim in [`report.pdf`](report.pdf) / [`report.md`](report.md) to its exact source revision, executable entry point in [`experiments/`](experiments/README.md), and immutable recorded artifact path inside the [`report-v3.5`](https://github.com/spankyed/apack-clock/releases/tag/report-v3.5) archive (`apack-clock-report-v3.5-reproducibility.zip`, SHA-256 `e257898ae12aa258bd77ed46b94e0594797cac33fb138f70837dae93b6bf5195`). It does not sum tests, histories, certificates, or mutants into a single correctness percentage.
+This ledger maps each study and claim in [`report.pdf`](report.pdf) / [`report.md`](report.md) to its exact source revision, executable entry point in [`experiments/`](experiments/README.md), and recorded artifact path inside the v3.5 reproducibility archive (`apack-clock-report-v3.5-reproducibility.zip`, SHA-256 `e257898ae12aa258bd77ed46b94e0594797cac33fb138f70837dae93b6bf5195`; final release publication pending conclusion of report edits). It does not sum tests, histories, certificates, or mutants into a single correctness percentage.
 
 ## Source attribution overview
 
-| Studies | Clock source revision | Other pinned sources | Recorded archive location (`report-v3.5`) |
+| Studies | Clock source revision | Other pinned sources | Recorded archive location (`v3.5` archive) |
 |---|---|---|---|
 | Refreshed A1/A2, canonical C, D1, S; selected conformance | `82bd825ee63f9f72c7a0f692b3aab0563c77f481` | `apack-orderings` `625ed74e77a7a8bb56bd87fdca8a1590a1be3f64` (C) | `evidence/current/` |
 | Paired resumption study R | `22c5e832e5eaf78f6ec083b1281fee13254db662` and `82bd825ee63f9f72c7a0f692b3aab0563c77f481` | — | `evidence/R/` |
