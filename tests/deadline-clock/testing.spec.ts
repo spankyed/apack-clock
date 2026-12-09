@@ -13,7 +13,7 @@ const prng = (seed: number): (() => number) => {
   }
 }
 
-describe('TestClock (@apackdev/clock/testing)', () => {
+describe('TestClock (@apackdev/clock/deadline-clock/testing)', () => {
   it('advances event-by-event across chained async sleeps and deep microtask chains', async () => {
     const testClock = new TestClock({ wall: 1_000 })
     const clock: Clock = testClock.clock

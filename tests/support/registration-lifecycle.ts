@@ -434,8 +434,8 @@ export const defineRegistrationLifecycleTests = (
             armedId = id
             armedRun = run
             return () => {
-              live.delete(id)
               if (id === 1) host.clock.after(5, () => {})
+              live.delete(id)
             }
           },
         })
@@ -469,11 +469,11 @@ export const defineRegistrationLifecycleTests = (
             return () => {
               if (!cancelled) {
                 cancelled = true
-                live.delete(id)
                 if (id === 1) {
                   host.suspend()
                   host.resume()
                 }
+                live.delete(id)
               }
             }
           },
@@ -486,7 +486,127 @@ export const defineRegistrationLifecycleTests = (
         expect([...live]).toEqual([])
       }
 
-      // 2. Reentrant suspend() or close() inside disarm()'s cancel() blocks subsequent turn() and timer() calls.
+      // 1c. Top-level suspend() -> cancel() calling resume() (and resume + after/close/suspend) before cancelling the host timer keeps maxLive === 1.
+      for (const mode of ['resume', 'resume-after', 'resume-close', 'resume-suspend'] as const) {
+        let nextId = 0
+        const live = new Set<number>()
+        const trace: string[] = []
+        let maxLive = 0
+        let armedMs = 0
+        let armedRun: (() => void) | undefined
+        let mono = 0
+        let ran = 0
+        let host!: VariantClockController
+        host = createController({
+          monotonic: () => mono,
+          wall: () => 1_000,
+          turn: () => {},
+          timer: (ms, run) => {
+            const id = ++nextId
+            live.add(id)
+            maxLive = Math.max(maxLive, live.size)
+            trace.push(`create:${id}:live=${live.size}`)
+            armedMs = ms
+            armedRun = run
+            let cancelled = false
+            return () => {
+              if (cancelled) return
+              cancelled = true
+              trace.push(`cancel-start:${id}:live=${live.size}`)
+              if (id === 1) {
+                host.resume()
+                if (mode === 'resume-after') host.clock.after(5, () => { ran++ })
+                else if (mode === 'resume-close') host.close()
+                else if (mode === 'resume-suspend') host.suspend()
+              }
+              live.delete(id)
+              trace.push(`cancel-end:${id}:live=${live.size}`)
+            }
+          },
+        })
+        host.clock.after(20, () => { ran++ })
+        host.suspend()
+        expect(maxLive).toBe(1)
+        if (mode === 'resume' || mode === 'resume-after') {
+          expect(trace).toEqual(['create:1:live=1', 'cancel-start:1:live=1', 'cancel-end:1:live=0', 'create:2:live=1'])
+          expect([...live]).toEqual([2])
+          expect(armedMs).toBe(mode === 'resume-after' ? 5 : 20)
+          mono = armedMs
+          live.delete(2)
+          armedRun!()
+          expect(ran).toBe(1)
+        } else {
+          expect(trace).toEqual(['create:1:live=1', 'cancel-start:1:live=1', 'cancel-end:1:live=0'])
+          expect([...live]).toEqual([])
+        }
+        host.close()
+        expect([...live]).toEqual([])
+      }
+
+      // 1d. Nested suspend(); resume() inside from.timer() preserves the enclosing arming guard so maxLive === 1.
+      {
+        let nextId = 0
+        const live = new Set<number>()
+        let maxLive = 0
+        let host!: VariantClockController
+        host = createController({
+          monotonic: () => 0,
+          wall: () => 1_000,
+          turn: () => {},
+          timer: () => {
+            const id = ++nextId
+            live.add(id)
+            maxLive = Math.max(maxLive, live.size)
+            if (id === 1) {
+              host.suspend()
+              host.resume()
+            }
+            let cancelled = false
+            return () => {
+              if (!cancelled) {
+                cancelled = true
+                live.delete(id)
+              }
+            }
+          },
+        })
+        host.clock.after(20, () => {})
+        expect(maxLive).toBe(1)
+        expect([...live]).toEqual([2])
+        host.close()
+        expect([...live]).toEqual([])
+      }
+
+      // 1e. Throwing cancel() during top-level suspend() after reentrant resume() resets arming and rearm cleanly.
+      {
+        let nextId = 0
+        let monoReads = 0
+        let host!: VariantClockController
+        host = createController({
+          monotonic: () => { monoReads++; return 0 },
+          wall: () => 1_000,
+          turn: () => {},
+          timer: () => {
+            const id = ++nextId
+            return () => {
+              if (id === 1) {
+                host.resume()
+                throw new Error('suspend-cancel-boom')
+              }
+            }
+          },
+        })
+        const readsBeforeFirst = monoReads
+        host.clock.after(20, () => {})
+        const baselineAfterReads = monoReads - readsBeforeFirst
+        expect(() => host.suspend()).toThrow('suspend-cancel-boom')
+        const readsBefore = monoReads
+        host.clock.after(10, () => {})
+        // Controller recovered cleanly (armed timer 2) and did not re-read monotonic() due to a poisoned rearm flag.
+        expect(nextId).toBe(2)
+        expect(monoReads - readsBefore).toBe(baselineAfterReads)
+        host.close()
+      }
       for (const action of ['suspend', 'close'] as const) {
         for (const secondDelay of [0, 10]) {
           let blocked = false
@@ -1016,6 +1136,133 @@ export const defineDeadlineRegistrationLifecycleTests = (
       expect(seen).toEqual(['cb-start', 'cb-end', 'deadline'])
       expect(host.waiting()).toBe(0)
       host.close()
+    })
+
+    it('preserves resumption wall observation, deferred reconciliation, ticket ordering, and replacement delivery during suspend() cancel() reentry', () => {
+      const runCase = (wallOnResume: number, wallAfterResume: number, registerZeroWait = false) => {
+        let wall = 0
+        let nextId = 0
+        const live = new Set<number>()
+        let maxLive = 0
+        let armedId: number | undefined
+        let armedRun: (() => void) | undefined
+        const turns: Array<() => void> = []
+        const seen: string[] = []
+        const events: string[] = []
+        let host!: DeadlineVariantClockController
+        host = createController({
+          monotonic: () => 0,
+          wall: () => {
+            events.push(`wall:${wall}`)
+            return wall
+          },
+          turn: (run) => {
+            events.push('turn')
+            turns.push(run)
+          },
+          timer: (_ms, run) => {
+            const id = ++nextId
+            live.add(id)
+            maxLive = Math.max(maxLive, live.size)
+            armedId = id
+            armedRun = run
+            events.push(`create:${id}`)
+            let cancelled = false
+            return () => {
+              if (cancelled) return
+              cancelled = true
+              events.push(`cancel-start:${id}`)
+              if (id === 1) {
+                wall = wallOnResume
+                host.resume()
+                if (registerZeroWait) host.clock.after(0, () => { seen.push('wait') })
+                wall = wallAfterResume
+              }
+              live.delete(id)
+              if (armedId === id) {
+                armedId = undefined
+                armedRun = undefined
+              }
+              events.push(`cancel-end:${id}`)
+            }
+          },
+        })
+        host.clock.until(100, () => { seen.push('deadline') })
+        events.length = 0
+        host.suspend()
+        return {
+          host,
+          live,
+          maxLive,
+          nextId,
+          turns,
+          seen,
+          events,
+          fireTimerAt: (nextWall: number) => {
+            wall = nextWall
+            const id = armedId!
+            const run = armedRun!
+            armedId = undefined
+            armedRun = undefined
+            live.delete(id)
+            run()
+          },
+        }
+      }
+
+      // Case A: Option A preserved — wall = 200; resume(); after(0); wall = 0 inside cancel() observes 200 synchronously on resume(),
+      // admits until(100) ahead of after(0) before wall resets to 0, and defers turn queuing until after cancel-end:1.
+      {
+        const r = runCase(200, 0, true)
+        expect(r.maxLive).toBe(1)
+        expect(r.nextId).toBe(1)
+        expect([...r.live]).toEqual([])
+        expect(r.seen).toEqual([])
+        expect(r.turns.length).toBe(1)
+        expect(r.events).toEqual(['wall:0', 'cancel-start:1', 'wall:200', 'cancel-end:1', 'turn'])
+        expect(r.host.clock.now()).toBe(200)
+        while (r.turns.length > 0) r.turns.shift()!()
+        expect(r.seen).toEqual(['deadline', 'wait'])
+        expect(r.host.waiting()).toBe(0)
+        r.host.close()
+      }
+
+      // Case B: Fresh post-cancel reconciliation — wall = 50; resume(); after(0); wall = 200 inside cancel() observes 50 on resume()
+      // (leaving until(100) unresolved so after(0) takes the earlier ticket), defers reconciliation until after cancel-end:1,
+      // then reads fresh wall = 200 and admits until(100) behind after(0) with maxLive === 1.
+      {
+        const r = runCase(50, 200, true)
+        expect(r.maxLive).toBe(1)
+        expect(r.nextId).toBe(1)
+        expect([...r.live]).toEqual([])
+        expect(r.seen).toEqual([])
+        expect(r.turns.length).toBe(1)
+        expect(r.events).toEqual(['wall:0', 'cancel-start:1', 'wall:50', 'cancel-end:1', 'wall:200', 'turn'])
+        expect(r.host.clock.now()).toBe(200)
+        while (r.turns.length > 0) r.turns.shift()!()
+        expect(r.seen).toEqual(['wait', 'deadline'])
+        expect(r.host.waiting()).toBe(0)
+        r.host.close()
+      }
+
+      // Case C: Unresolved wall deadline replacement timer — wall = 50; resume(); wall = 50 inside cancel() observes 50 on resume(),
+      // completes cancel-end:1 before creating live replacement timer 2, preserves maxLive === 1, and delivers when timer 2 fires.
+      {
+        const r = runCase(50, 50)
+        expect(r.maxLive).toBe(1)
+        expect(r.nextId).toBe(2)
+        expect([...r.live]).toEqual([2])
+        expect(r.seen).toEqual([])
+        expect(r.turns.length).toBe(0)
+        expect(r.events).toEqual(['wall:0', 'cancel-start:1', 'wall:50', 'cancel-end:1', 'wall:50', 'create:2'])
+        expect(r.host.clock.now()).toBe(50)
+        expect(r.host.waiting()).toBe(1)
+        r.fireTimerAt(100)
+        expect(r.seen).toEqual(['deadline'])
+        expect([...r.live]).toEqual([])
+        expect(r.host.waiting()).toBe(0)
+        r.host.close()
+      }
     })
   })
 }

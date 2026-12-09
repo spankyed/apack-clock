@@ -299,7 +299,9 @@ const replay = (actions: readonly Action[]): ReplayState => {
     } else if (action.kind === 'now') {
       step(() => {
         let said: number | undefined
-        try { said = clock.now() } catch (error) { holds(error instanceof RangeError, 'now() threw what is not a RangeError') }
+        let threwRange = false
+        try { said = clock.now() } catch (error) { holds(error instanceof RangeError, 'now() threw what is not a RangeError'); threwRange = true }
+        if (seen === undefined && broken) holds(threwRange, 'now() with no time of day read yet must throw RangeError')
         holds(said === seen, `the time is said to be ${said}, and the clock has seen ${seen}`)
         // Asked the time, the clock is told all there is to tell of the time of day being set: its timer is not left
         // to wake two milliseconds or more after the first deadline is due, as the time of day reads.

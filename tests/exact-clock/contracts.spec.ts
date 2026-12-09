@@ -22,6 +22,12 @@ describe('source contracts (assume–guarantee monitor)', () => {
     expect(() => checked.monotonic()).toThrow(SourceContractError)
     reading = Number.POSITIVE_INFINITY
     expect(() => checked.monotonic()).toThrow(SourceContractError)
+
+    let span = -Number.MAX_VALUE
+    const spanChecked = checkedSources({ ...validSources(), monotonic: () => span })
+    expect(spanChecked.monotonic()).toBe(-Number.MAX_VALUE)
+    span = Number.MAX_VALUE
+    expect(() => spanChecked.monotonic()).toThrow(SourceContractError)
   })
 
   it('fails loudly when timer() invokes its callback inline or does not return a cancel function', () => {
@@ -31,11 +37,28 @@ describe('source contracts (assume–guarantee monitor)', () => {
     })
     expect(() => inlineTimer.timer(10, () => {})).toThrow(SourceContractError)
 
+    let returnBad = true
     const badCancel = checkedSources({
       ...validSources(),
-      timer: () => undefined as unknown as () => void,
+      timer: () => (returnBad ? undefined as unknown as () => void : () => {}),
     })
     expect(() => badCancel.timer(10, () => {})).toThrow(SourceContractError)
+    // Failed registration must release the active-timer slot so a later valid timer succeeds.
+    returnBad = false
+    const okAfterBad = badCancel.timer(10, () => {})
+    okAfterBad()
+
+    let throwOnce = true
+    const throwingTimer = checkedSources({
+      ...validSources(),
+      timer: () => {
+        if (throwOnce) { throwOnce = false; throw new Error('timer-boom') }
+        return () => {}
+      },
+    })
+    expect(() => throwingTimer.timer(10, () => {})).toThrow('timer-boom')
+    const okAfterThrow = throwingTimer.timer(10, () => {})
+    okAfterThrow()
   })
 
   it('fails loudly when turn() invokes its callback inline', () => {
@@ -57,6 +80,15 @@ describe('source contracts (assume–guarantee monitor)', () => {
     // After cancelling the active timer, arming a new one is allowed again.
     const cancel2 = checked.timer(20, () => {})
     cancel2()
+
+    // Arming a second timer synchronously inside cancel() before cancellation finishes must fail loudly.
+    let reentrantChecked!: ClockSources
+    reentrantChecked = checkedSources({
+      ...validSources(),
+      timer: () => () => { reentrantChecked.timer(20, () => {}) },
+    })
+    const cancelReentrant = reentrantChecked.timer(10, () => {})
+    expect(() => cancelReentrant()).toThrow(SourceContractError)
   })
 
   it('holds on the real runtime sources under normal operation', async () => {

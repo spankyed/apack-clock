@@ -6,6 +6,7 @@ import { ClockController as DefaultClockController } from '../../src/index.ts'
 import { TestClock as DefaultTestClock } from '../../src/testing.ts'
 import { ClockController as DeadlineClockController } from '../../src/deadline-clock/index.ts'
 import { TestClock as DeadlineTestClock } from '../../src/deadline-clock/testing.ts'
+import { checkedSources } from '../support/checked-sources.ts'
 
 /** Deterministic Mulberry32 PRNG. */
 const prng = (seed: number): (() => number) => {
@@ -61,10 +62,11 @@ const makePeer = (
     cancels: [],
     sleeps: [],
   }
-  const controller = new Ctor({
+  const controller = new Ctor(checkedSources({
     monotonic: readMono,
     wall: readWall,
     timer: (ms, run) => {
+      expect(peer.armed).toBeUndefined()
       const entry = { ms, run }
       peer.armed = entry
       return () => {
@@ -77,7 +79,7 @@ const makePeer = (
     turn: (run) => {
       peer.turns.push(run)
     },
-  })
+  }))
   return Object.assign(peer, { controller })
 }
 
@@ -101,6 +103,7 @@ describe('differential conformance (@apackdev/clock vs @apackdev/clock/deadline-
         expect(b.controller.clock.monotonic(), context).toBe(a.controller.clock.monotonic())
         expect(captureSync(() => b.controller.clock.now()), context).toEqual(captureSync(() => a.controller.clock.now()))
         expect(Boolean(b.armed), context).toBe(Boolean(a.armed))
+        expect(b.armed?.ms, context).toBe(a.armed?.ms)
         expect(b.turns.length, context).toBe(a.turns.length)
       }
 

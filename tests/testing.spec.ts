@@ -585,7 +585,11 @@ describe('TestClock (@apackdev/clock/testing)', () => {
           entry.cancel = clock.after(delay, () => {
             expect(entry.ran).toBe(false)
             expect(suspended).toBe(false)
-            expect(testClock.elapsed()).toBeGreaterThanOrEqual(entry.due)
+            expect(testClock.elapsed()).toBe(entry.due)
+            // No uncancelled duration wait with an earlier due (or equal due and earlier registration) may remain behind this one.
+            for (const other of live) {
+              expect(other.due > entry.due || (other.due === entry.due && other.id >= entry.id)).toBe(true)
+            }
             entry.ran = true
             const idx = live.indexOf(entry)
             expect(idx).toBeGreaterThanOrEqual(0)
@@ -599,6 +603,9 @@ describe('TestClock (@apackdev/clock/testing)', () => {
         } else if (roll < 0.75) {
           const delta = rand() < 0.3 ? Math.floor(rand() * 4) * 0.25 : Math.floor(rand() * 15)
           await testClock.advance(delta)
+          if (!suspended) {
+            for (const entry of live) expect(entry.due).toBeGreaterThan(testClock.elapsed())
+          }
         } else if (roll < 0.85) {
           await testClock.next()
         } else if (roll < 0.93) {

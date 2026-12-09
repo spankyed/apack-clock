@@ -67,7 +67,31 @@ export class HarnessScopeError extends Error {
 }
 
 export type CorpusFailureInvariant =
+  | 'post-after-dispatch-count'
+  | 'post-after-elapsed'
+  | 'post-after-monotonic'
+  | 'post-after-waiting'
+  | 'post-until-dispatch-count'
+  | 'post-until-elapsed'
+  | 'post-until-monotonic'
+  | 'post-until-waiting'
   | 'observe-wall'
+  | 'post-observe-dispatch-count'
+  | 'post-observe-elapsed'
+  | 'post-observe-monotonic'
+  | 'post-observe-waiting'
+  | 'post-suspend-dispatch-count'
+  | 'post-suspend-elapsed'
+  | 'post-suspend-monotonic'
+  | 'post-suspend-waiting'
+  | 'post-resume-dispatch-count'
+  | 'post-resume-elapsed'
+  | 'post-resume-monotonic'
+  | 'post-resume-waiting'
+  | 'post-setWall-dispatch-count'
+  | 'post-setWall-elapsed'
+  | 'post-setWall-monotonic'
+  | 'post-setWall-waiting'
   | 'advance-sequence'
   | 'advance-callback-elapsed'
   | 'advance-callback-active'
@@ -77,7 +101,10 @@ export type CorpusFailureInvariant =
   | 'post-advance-wall'
   | 'post-advance-waiting'
   | 'next-idle-return'
+  | 'next-idle-dispatch-count'
   | 'next-idle-elapsed'
+  | 'next-idle-monotonic'
+  | 'next-idle-waiting'
   | 'next-dispatch-return'
   | 'next-dispatch-count'
   | 'next-unknown-id'
@@ -95,6 +122,9 @@ export type CorpusFailureInvariant =
   | 'tie-coverage'
   | 'arbitration-winner'
   | 'expected-winner'
+  | 'post-next-elapsed'
+  | 'post-next-monotonic'
+  | 'post-next-wall'
   | 'post-next-waiting'
 
 export interface CorpusFailureIdentity {
@@ -114,16 +144,23 @@ export const sameFailureIdentity = (a: CorpusFailureIdentity, b: CorpusFailureId
 export class CorpusFailureError extends Error {
   readonly identity: CorpusFailureIdentity
   readonly reducedHistory?: CorpusHistory
-  constructor(identity: CorpusFailureIdentity, message: string, reducedHistory?: CorpusHistory) {
+  readonly opIndex?: number
+  constructor(
+    identity: CorpusFailureIdentity,
+    message: string,
+    reducedHistory?: CorpusHistory,
+    opIndex?: number,
+  ) {
     super(message)
     this.name = 'CorpusFailureError'
     this.identity = identity
     if (reducedHistory !== undefined) this.reducedHistory = reducedHistory
+    if (opIndex !== undefined) this.opIndex = opIndex
   }
 }
 
 const formatIdentity = (id: CorpusFailureIdentity): string =>
-  `profile=${id.profile} invariant=${id.invariant} opId=${id.opId} subjects=[${id.subjectIds.join(',')}]`
+  `profile=${id.profile} invariant=${id.invariant} opId=${id.opId} subjects=${JSON.stringify(id.subjectIds)}`
 
 const failCorpus = (identity: CorpusFailureIdentity, message: string): never => {
   throw new CorpusFailureError(identity, `[${formatIdentity(identity)}] ${message}`)
@@ -257,23 +294,24 @@ export const deserializeHistory = (serialized: string): CorpusHistory => {
   }
   const ops: CorpusOp[] = raw.ops.map((o) => {
     const opId = typeof o.opId === 'string' ? o.opId : undefined
+    const opIdField = opId !== undefined ? { opId } : {}
     switch (o.kind) {
-      case 'advance': return { kind: 'advance', ms: decodeBitsHex(String(o.msHex)), ...(opId ? { opId } : {}) }
-      case 'setWall': return { kind: 'setWall', wall: decodeBitsHex(String(o.wallHex)), ...(opId ? { opId } : {}) }
-      case 'after': return { kind: 'after', id: String(o.id), ms: decodeBitsHex(String(o.msHex)), ...(opId ? { opId } : {}) }
-      case 'until': return { kind: 'until', id: String(o.id), target: decodeBitsHex(String(o.targetHex)), ...(opId ? { opId } : {}) }
+      case 'advance': return { kind: 'advance', ms: decodeBitsHex(String(o.msHex)), ...opIdField }
+      case 'setWall': return { kind: 'setWall', wall: decodeBitsHex(String(o.wallHex)), ...opIdField }
+      case 'after': return { kind: 'after', id: String(o.id), ms: decodeBitsHex(String(o.msHex)), ...opIdField }
+      case 'until': return { kind: 'until', id: String(o.id), target: decodeBitsHex(String(o.targetHex)), ...opIdField }
       case 'next': return {
         kind: 'next',
-        ...(opId ? { opId } : {}),
+        ...opIdField,
         ...(o.checkTieArbitration === true ? { checkTieArbitration: true } : {}),
         ...(Array.isArray(o.expectTiedIds) ? { expectTiedIds: o.expectTiedIds.map(String) } : {}),
         ...(o.expectCrossingKind === 'already-eligible' || o.expectCrossingKind === 'strict-future'
           ? { expectCrossingKind: o.expectCrossingKind } : {}),
         ...(typeof o.expectWinner === 'string' ? { expectWinner: o.expectWinner } : {}),
       }
-      case 'observe': return { kind: 'observe', ...(opId ? { opId } : {}) }
-      case 'suspend': return { kind: 'suspend', ...(opId ? { opId } : {}) }
-      case 'resume': return { kind: 'resume', ...(opId ? { opId } : {}) }
+      case 'observe': return { kind: 'observe', ...opIdField }
+      case 'suspend': return { kind: 'suspend', ...opIdField }
+      case 'resume': return { kind: 'resume', ...opIdField }
       default: throw new Error(`Unknown serialized op kind: ${String(o.kind)}`)
     }
   })
@@ -297,7 +335,7 @@ const formatOp = (op: CorpusOp): string => {
     case 'next': {
       const parts: string[] = []
       if (op.checkTieArbitration) parts.push('checkTie')
-      if (op.expectTiedIds) parts.push(`tied=[${op.expectTiedIds.join(',')}]`)
+      if (op.expectTiedIds) parts.push(`tied=${JSON.stringify(op.expectTiedIds)}`)
       if (op.expectCrossingKind) parts.push(`kind=${op.expectCrossingKind}`)
       if (op.expectWinner) parts.push(`winner=${JSON.stringify(op.expectWinner)}`)
       return parts.length > 0 ? `${tag}next(${parts.join(', ')})` : `${tag}next()`
@@ -325,8 +363,14 @@ const validateHistoryShape = (harness: CorpusHarness, history: CorpusHistory): s
   const initialWall = history.initialWall ?? 0
   if (!Number.isFinite(initialWall)) return `non-finite initialWall ${String(initialWall)}`
   const seenIds = new Set<string>()
+  const seenOpIds = new Set<string>()
   for (let i = 0; i < history.ops.length; i++) {
     const op = history.ops[i]!
+    if (op.opId !== undefined) {
+      if (op.opId.length === 0) return `op#${i} opId must be a non-empty string`
+      if (seenOpIds.has(op.opId)) return `op#${i} duplicate opId ${JSON.stringify(op.opId)}`
+      seenOpIds.add(op.opId)
+    }
     switch (op.kind) {
       case 'advance':
         if (!Number.isFinite(op.ms) || op.ms < 0) return `op#${i} invalid advance(${String(op.ms)})`
@@ -354,8 +398,11 @@ const validateHistoryShape = (harness: CorpusHarness, history: CorpusHistory): s
         }
         if (op.expectTiedIds !== undefined) {
           if (op.expectTiedIds.length < 2) return `op#${i} expectTiedIds requires at least 2 candidate ids`
+          const seenTied = new Set<string>()
           for (const id of op.expectTiedIds) {
             if (!seenIds.has(id)) return `op#${i} expectTiedIds entry ${JSON.stringify(id)} was never registered before next()`
+            if (seenTied.has(id)) return `op#${i} duplicate expectTiedIds entry ${JSON.stringify(id)}`
+            seenTied.add(id)
           }
         }
         break
@@ -468,7 +515,7 @@ class NumberOracle implements ProfileOracle {
 
   after(id: string, ms: number, opId: string): void {
     const at = this.currentActive()
-    const due = at + ms
+    const due = at + Math.max(0, ms)
     this.waits.push({ kind: 'wait', id, ticket: this.nextTicket++, due })
     if (this.supportsWall && this.deadlines.length > 0 && !this.isSuspended()) {
       const w = this.wallAtT(this.nowT)
@@ -685,7 +732,7 @@ class ExactOracle implements ProfileOracle {
 
   after(id: string, ms: number, opId: string): void {
     const at = this.currentActiveT()
-    const dueT = at + oracleExactOf(ms)
+    const dueT = at + oracleExactOf(Math.max(0, ms))
     this.waits.push({ kind: 'wait', id, ticket: this.nextTicket++, dueT })
     if (this.deadlines.length > 0 && !this.isSuspended()) {
       const w = this.wallAtT(this.nowT)
@@ -816,8 +863,10 @@ export const runOnce = async (harness: CorpusHarness, rawHistory: CorpusHistory)
     })
   }
 
+  let currentOpIndex = -1
   try {
     for (let i = 0; i < history.ops.length; i++) {
+      currentOpIndex = i
       const op = history.ops[i]!
       const opId = op.opId!
       const ctx = (detail: string): string => failContext(history, harness.profile, i, detail)
@@ -845,15 +894,28 @@ export const runOnce = async (harness: CorpusHarness, rawHistory: CorpusHistory)
       }
 
       switch (op.kind) {
-        case 'after':
+        case 'after': {
+          const beforeLen = fired.length
           oracle.after(op.id, op.ms, opId)
           t.clock.after(op.ms, () => recordFire(op.id))
+          assertCorpusEq(idFor('post-after-dispatch-count', [op.id]), fired.length, beforeLen, ctx('after() must not dispatch callbacks inline'))
+          assertCorpusEq(idFor('post-after-elapsed', [op.id]), t.elapsed(), oracle.elapsedAt(oracle.nowT), ctx('post-after elapsed mismatch'))
+          assertCorpusEq(idFor('post-after-monotonic', [op.id]), t.clock.monotonic(), oracle.currentActive(), ctx('post-after monotonic mismatch'))
+          assertCorpusEq(idFor('post-after-waiting', [op.id]), t.waiting(), oracle.waitingCount(), ctx('post-after waiting() count mismatch'))
           break
-        case 'until':
+        }
+        case 'until': {
+          const beforeLen = fired.length
           oracle.until(op.id, op.target)
           ;(t as DeadlineTestClock).clock.until(op.target, () => recordFire(op.id))
+          assertCorpusEq(idFor('post-until-dispatch-count', [op.id]), fired.length, beforeLen, ctx('until() must not dispatch callbacks inline'))
+          assertCorpusEq(idFor('post-until-elapsed', [op.id]), t.elapsed(), oracle.elapsedAt(oracle.nowT), ctx('post-until elapsed mismatch'))
+          assertCorpusEq(idFor('post-until-monotonic', [op.id]), t.clock.monotonic(), oracle.currentActive(), ctx('post-until monotonic mismatch'))
+          assertCorpusEq(idFor('post-until-waiting', [op.id]), t.waiting(), oracle.waitingCount(), ctx('post-until waiting() count mismatch'))
           break
+        }
         case 'observe': {
+          const beforeLen = fired.length
           const expectedWall = oracle.observeCheckpoint()
           const actualWall = t.clock.now()
           assertCorpusEq(
@@ -862,20 +924,42 @@ export const runOnce = async (harness: CorpusHarness, rawHistory: CorpusHistory)
             expectedWall,
             ctx(`observe() wall mismatch: expected ${oracleHex(expectedWall)}, got ${oracleHex(actualWall)}`),
           )
+          assertCorpusEq(idFor('post-observe-dispatch-count', []), fired.length, beforeLen, ctx('observe() must not dispatch callbacks inline'))
+          assertCorpusEq(idFor('post-observe-elapsed', []), t.elapsed(), oracle.elapsedAt(oracle.nowT), ctx('post-observe elapsed mismatch'))
+          assertCorpusEq(idFor('post-observe-monotonic', []), t.clock.monotonic(), oracle.currentActive(), ctx('post-observe monotonic mismatch'))
+          assertCorpusEq(idFor('post-observe-waiting', []), t.waiting(), oracle.waitingCount(), ctx('post-observe waiting() count mismatch'))
           break
         }
-        case 'suspend':
+        case 'suspend': {
+          const beforeLen = fired.length
           oracle.suspend()
           t.suspend()
+          assertCorpusEq(idFor('post-suspend-dispatch-count', []), fired.length, beforeLen, ctx('suspend() must not dispatch callbacks inline'))
+          assertCorpusEq(idFor('post-suspend-elapsed', []), t.elapsed(), oracle.elapsedAt(oracle.nowT), ctx('post-suspend elapsed mismatch'))
+          assertCorpusEq(idFor('post-suspend-monotonic', []), t.clock.monotonic(), oracle.currentActive(), ctx('post-suspend monotonic mismatch'))
+          assertCorpusEq(idFor('post-suspend-waiting', []), t.waiting(), oracle.waitingCount(), ctx('post-suspend waiting() count mismatch'))
           break
-        case 'resume':
+        }
+        case 'resume': {
+          const beforeLen = fired.length
           oracle.resume()
           t.resume()
+          assertCorpusEq(idFor('post-resume-dispatch-count', []), fired.length, beforeLen, ctx('resume() must not dispatch callbacks inline'))
+          assertCorpusEq(idFor('post-resume-elapsed', []), t.elapsed(), oracle.elapsedAt(oracle.nowT), ctx('post-resume elapsed mismatch'))
+          assertCorpusEq(idFor('post-resume-monotonic', []), t.clock.monotonic(), oracle.currentActive(), ctx('post-resume monotonic mismatch'))
+          assertCorpusEq(idFor('post-resume-waiting', []), t.waiting(), oracle.waitingCount(), ctx('post-resume waiting() count mismatch'))
           break
-        case 'setWall':
+        }
+        case 'setWall': {
+          const beforeLen = fired.length
           oracle.setWall(op.wall)
           t.setWall(op.wall)
+          assertCorpusEq(idFor('post-setWall-dispatch-count', []), fired.length, beforeLen, ctx('setWall() must not dispatch callbacks inline'))
+          assertCorpusEq(idFor('post-setWall-elapsed', []), t.elapsed(), oracle.elapsedAt(oracle.nowT), ctx('post-setWall elapsed mismatch'))
+          assertCorpusEq(idFor('post-setWall-monotonic', []), t.clock.monotonic(), oracle.currentActive(), ctx('post-setWall monotonic mismatch'))
+          assertCorpusEq(idFor('post-setWall-waiting', []), t.waiting(), oracle.waitingCount(), ctx('post-setWall waiting() count mismatch'))
           break
+        }
         case 'advance': {
           const beforeLen = fired.length
           const endT = oracle.advanceEndpoint(op.ms)
@@ -903,8 +987,8 @@ export const runOnce = async (harness: CorpusHarness, rawHistory: CorpusHistory)
           await t.advance(op.ms)
 
           const actualEvents = fired.slice(beforeLen)
-          const actualIds = actualEvents.map((e) => e.id).join(',')
-          const expectedIds = expectedEvents.map((e) => e.id).join(',')
+          const actualIds = JSON.stringify(actualEvents.map((e) => e.id))
+          const expectedIds = JSON.stringify(expectedEvents.map((e) => e.id))
           assertCorpusEq(
             idFor('advance-sequence', expectedEvents.map((e) => e.id)),
             actualIds,
@@ -968,7 +1052,10 @@ export const runOnce = async (harness: CorpusHarness, rawHistory: CorpusHistory)
           if (certs.length === 0) {
             const stepped = await t.next()
             assertCorpusEq(idFor('next-idle-return', []), stepped, false, ctx('expected next() to return false with no eligible/pending work'))
+            assertCorpusEq(idFor('next-idle-dispatch-count', []), fired.length, beforeLen, ctx('idle/suspended next() must not dispatch any callback'))
             assertCorpusEq(idFor('next-idle-elapsed', []), t.elapsed(), beforeElapsed, ctx('idle next() must not advance elapsed()'))
+            assertCorpusEq(idFor('next-idle-monotonic', []), t.clock.monotonic(), oracle.currentActive(), ctx('idle/suspended next() must preserve monotonic()'))
+            assertCorpusEq(idFor('next-idle-waiting', []), t.waiting(), oracle.waitingCount(), ctx('idle/suspended next() must preserve waiting()'))
             break
           }
 
@@ -1014,7 +1101,7 @@ export const runOnce = async (harness: CorpusHarness, rawHistory: CorpusHistory)
             assertCorpus(
               idFor('tie-coverage', op.expectTiedIds),
               tiedIds.length >= 2 && op.expectTiedIds.every((id) => tiedIds.includes(id)),
-              ctx(`expected genuine tie containing [${op.expectTiedIds.join(', ')}] at minT=${minT}, got tied=[${tiedIds.join(', ')}]`),
+              ctx(`expected genuine tie containing ${JSON.stringify(op.expectTiedIds)} at minT=${minT}, got tied=${JSON.stringify(tiedIds)}`),
             )
           }
 
@@ -1086,11 +1173,36 @@ export const runOnce = async (harness: CorpusHarness, rawHistory: CorpusHistory)
             )
           }
           oracle.removeById(ev.id)
+          assertCorpusEq(
+            idFor('post-next-elapsed', [ev.id]),
+            t.elapsed(),
+            expectedElapsed,
+            ctx(`post-next elapsed mismatch (expected ${oracleHex(expectedElapsed)}, got ${oracleHex(t.elapsed())})`),
+          )
+          assertCorpusEq(
+            idFor('post-next-monotonic', [ev.id]),
+            t.clock.monotonic(),
+            expectedActive,
+            ctx(`post-next monotonic mismatch (expected ${oracleHex(expectedActive)}, got ${oracleHex(t.clock.monotonic())})`),
+          )
+          if (!oracle.hasDeadlines()) {
+            assertCorpusEq(
+              idFor('post-next-wall', [ev.id]),
+              t.clock.now(),
+              expectedWall,
+              ctx(`post-next wall mismatch (expected ${oracleHex(expectedWall)}, got ${oracleHex(t.clock.now())})`),
+            )
+          }
           assertCorpusEq(idFor('post-next-waiting', [ev.id]), t.waiting(), oracle.waitingCount(), ctx('post-next waiting() count mismatch'))
           break
         }
       }
     }
+  } catch (error) {
+    if (error instanceof CorpusFailureError && error.opIndex === undefined && currentOpIndex >= 0) {
+      throw new CorpusFailureError(error.identity, error.message, error.reducedHistory, currentOpIndex)
+    }
+    throw error
   } finally {
     t.close()
   }
@@ -1112,16 +1224,20 @@ const reproducesIdentity = async (
 }
 
 /**
- * Greedily reduces a failing history via O(1) prefix truncation to the failing `opId` followed by backward op-pruning,
- * preserving both valid history shape under the supported observation protocol and the exact `CorpusFailureIdentity`
- * (`{ profile, invariant, opId, subjectIds }`). Produces a reduced failing trace (not guaranteed globally minimal).
+ * Greedily reduces a failing history via direct prefix truncation to the failing operation index (without binary-search
+ * replays) followed by backward op-pruning, preserving both valid history shape under the supported observation protocol
+ * and the exact `CorpusFailureIdentity` (`{ profile, invariant, opId, subjectIds }`). Produces a reduced failing trace
+ * (not guaranteed globally minimal).
  */
 const reduceFailingHistory = async (
   harness: CorpusHarness,
   history: CorpusHistory,
   identity: CorpusFailureIdentity,
+  failOpIndex?: number,
 ): Promise<CorpusHistory> => {
-  const failIdx = history.ops.findIndex((op) => op.opId === identity.opId)
+  const failIdx = failOpIndex !== undefined && failOpIndex >= 0 && failOpIndex < history.ops.length
+    ? failOpIndex
+    : history.ops.findIndex((op) => op.opId === identity.opId)
   let ops = failIdx >= 0 ? history.ops.slice(0, failIdx + 1) : [...history.ops]
   for (let i = ops.length - 2; i >= 0; i--) {
     const candidate = [...ops.slice(0, i), ...ops.slice(i + 1)]
@@ -1138,11 +1254,12 @@ export const runCertifiedHistory = async (harness: CorpusHarness, rawHistory: Co
     await runOnce(harness, history)
   } catch (error) {
     if (error instanceof CorpusFailureError) {
-      const reduced = await reduceFailingHistory(harness, history, error.identity)
+      const reduced = await reduceFailingHistory(harness, history, error.identity, error.opIndex)
       throw new CorpusFailureError(
         error.identity,
         `${error.message}\nReduced replayable trace (${reduced.ops.length}/${history.ops.length} ops, ${formatIdentity(error.identity)}):\n${formatTrace(reduced, reduced.ops.length - 1)}`,
         reduced,
+        error.opIndex,
       )
     }
     throw error
@@ -1674,13 +1791,14 @@ export const defineNumericalCorpus = (harness: CorpusHarness): void => {
       expect(sameFailureIdentity((replayedErr as CorpusFailureError).identity, err.identity)).toBe(true)
 
       // Reduction must refuse slices that drift to a different subject id (e.g. dropping wA so wB fails at the same opId).
+      // Register wB before wA so backward pruning attempts deleting wA first and directly encounters the [wB, next] drift candidate.
       const driftHistory: CorpusHistory = {
         id: 'reducer-subject-drift-guard',
         regime: 'ordinary-fractional',
         initialWall: 0,
         ops: [
-          { kind: 'after', id: 'wA', ms: 0.1 },
           { kind: 'after', id: 'wB', ms: 0.2 },
+          { kind: 'after', id: 'wA', ms: 0.1 },
           { kind: 'next' },
         ],
       }
@@ -1699,6 +1817,324 @@ export const defineNumericalCorpus = (harness: CorpusHarness): void => {
         subjectIds: ['wA'],
       })
       expect(driftErr.reducedHistory!.ops.map((o) => (o.kind === 'after' ? o.id : o.kind))).toEqual(['wA', 'next'])
+
+      // Duplicate opIds must be rejected upfront as invalid history shape so reducer prefix/identity handling stays unambiguous.
+      const dupOpIdHistory: CorpusHistory = {
+        id: 'duplicate-op-id-rejected',
+        regime: 'ordinary-fractional',
+        initialWall: 0,
+        ops: [
+          { kind: 'after', id: 'a', ms: 1, opId: 'dup' },
+          { kind: 'after', id: 'b', ms: 2, opId: 'other' },
+          { kind: 'next', expectWinner: 'b', opId: 'dup' },
+        ],
+      }
+      let dupOpIdCaught: unknown
+      try {
+        await runCertifiedHistory(harness, dupOpIdHistory)
+      } catch (error) {
+        dupOpIdCaught = error
+      }
+      expect(dupOpIdCaught).toBeInstanceOf(HarnessScopeError)
+      expect((dupOpIdCaught as HarnessScopeError).reason).toBe('invalid-history')
+      expect((dupOpIdCaught as HarnessScopeError).message).toContain('duplicate opId "dup"')
+
+      // Empty opIds and duplicate expectTiedIds entries must also be rejected upfront as invalid history shape.
+      for (const [label, invalidHistory, expectedFragment] of [
+        [
+          'empty-op-id',
+          {
+            id: 'empty-op-id-rejected',
+            regime: 'ordinary-fractional' as const,
+            initialWall: 0,
+            ops: [{ kind: 'after' as const, id: 'a', ms: 1, opId: '' }, { kind: 'next' as const }],
+          },
+          'opId must be a non-empty string',
+        ],
+        [
+          'duplicate-tied-ids',
+          {
+            id: 'duplicate-tied-ids-rejected',
+            regime: 'ordinary-fractional' as const,
+            initialWall: 0,
+            ops: [
+              { kind: 'after' as const, id: 'a', ms: 1 },
+              { kind: 'next' as const, expectTiedIds: ['a', 'a'] },
+            ],
+          },
+          'duplicate expectTiedIds entry "a"',
+        ],
+      ] as const) {
+        let invalidCaught: unknown
+        try {
+          await runCertifiedHistory(harness, invalidHistory)
+        } catch (error) {
+          invalidCaught = error
+        }
+        expect(invalidCaught, label).toBeInstanceOf(HarnessScopeError)
+        expect((invalidCaught as HarnessScopeError).reason, label).toBe('invalid-history')
+        expect((invalidCaught as HarnessScopeError).message, label).toContain(expectedFragment)
+      }
+
+      // Negative finite after(ms) delays clamp to 0 in both the production clocks and the independent oracle,
+      // preserving FIFO tie-breaking behind an earlier after(0) registration.
+      await runCertifiedHistory(harness, {
+        id: 'negative-after-clamps-to-zero',
+        regime: 'ordinary-fractional',
+        initialWall: 0,
+        ops: [
+          { kind: 'after', id: 'first', ms: 0 },
+          { kind: 'after', id: 'neg', ms: -5 },
+          { kind: 'next', checkTieArbitration: true, expectTiedIds: ['first', 'neg'], expectWinner: 'first' },
+          { kind: 'next', expectWinner: 'neg' },
+        ],
+      })
+
+      // Harness fault-injection calibration: comma-containing IDs in advance() cannot hide swapped callback order,
+      // suspended next() cannot silently fire a callback, and successful next() cannot move time again after callback return.
+      {
+        const commaSwapHarness: CorpusHarness = {
+          ...harness,
+          createTestClock: (options) => {
+            const inner = harness.createTestClock(options)
+            const queued: Array<{ readonly ms: number; readonly run: () => void }> = []
+            return {
+              ...inner,
+              clock: {
+                ...inner.clock,
+                after: (ms, run) => {
+                  queued.push({ ms, run })
+                  return inner.clock.after(ms, () => {
+                    if (queued.length === 2) {
+                      const second = queued[1]!.run
+                      const first = queued[0]!.run
+                      queued.length = 0
+                      second()
+                      first()
+                    }
+                  })
+                },
+              },
+            }
+          },
+        }
+        let commaCaught: unknown
+        try {
+          await runOnce(commaSwapHarness, {
+            id: 'comma-id-swap-rejected',
+            regime: 'ordinary-fractional',
+            initialWall: 0,
+            ops: [
+              { kind: 'after', id: 'a,a', ms: 1 },
+              { kind: 'after', id: 'a', ms: 1 },
+              { kind: 'advance', ms: 2 },
+            ],
+          })
+        } catch (error) {
+          commaCaught = error
+        }
+        expect(commaCaught).toBeInstanceOf(CorpusFailureError)
+        expect((commaCaught as CorpusFailureError).identity.invariant).toBe('advance-sequence')
+      }
+
+      {
+        const suspendedFireHarness: CorpusHarness = {
+          ...harness,
+          createTestClock: (options) => {
+            const inner = harness.createTestClock(options)
+            let captured: (() => void) | undefined
+            let suspended = false
+            return {
+              ...inner,
+              clock: {
+                ...inner.clock,
+                after: (ms, run) => {
+                  captured = run
+                  return inner.clock.after(ms, run)
+                },
+              },
+              suspend: () => { suspended = true; inner.suspend() },
+              resume: () => { suspended = false; inner.resume() },
+              next: async () => {
+                if (suspended && captured) {
+                  const run = captured
+                  captured = undefined
+                  run()
+                  return false
+                }
+                return inner.next()
+              },
+            }
+          },
+        }
+        let suspCaught: unknown
+        try {
+          await runOnce(suspendedFireHarness, {
+            id: 'suspended-next-fire-rejected',
+            regime: 'ordinary-fractional',
+            initialWall: 0,
+            ops: [
+              { kind: 'after', id: 'w', ms: 5 },
+              { kind: 'suspend' },
+              { kind: 'next' },
+            ],
+          })
+        } catch (error) {
+          suspCaught = error
+        }
+        expect(suspCaught).toBeInstanceOf(CorpusFailureError)
+        expect((suspCaught as CorpusFailureError).identity.invariant).toBe('next-idle-dispatch-count')
+      }
+
+      {
+        const postNextDriftHarness: CorpusHarness = {
+          ...harness,
+          createTestClock: (options) => {
+            const inner = harness.createTestClock(options)
+            return {
+              ...inner,
+              next: async () => {
+                const ok = await inner.next()
+                if (ok) await inner.advance(1)
+                return ok
+              },
+            }
+          },
+        }
+        let driftNextCaught: unknown
+        try {
+          await runOnce(postNextDriftHarness, {
+            id: 'post-next-drift-rejected',
+            regime: 'ordinary-fractional',
+            initialWall: 0,
+            ops: [
+              { kind: 'after', id: 'w', ms: 5 },
+              { kind: 'next' },
+            ],
+          })
+        } catch (error) {
+          driftNextCaught = error
+        }
+        expect(driftNextCaught).toBeInstanceOf(CorpusFailureError)
+        expect((driftNextCaught as CorpusFailureError).identity.invariant).toBe('post-next-elapsed')
+      }
+
+      // Fault-injection checks: synchronous inline dispatch during `after()`, `setWall()`, `observe()`, or `until()` must fail immediately.
+      {
+        const inlineAfterHarness: CorpusHarness = {
+          ...harness,
+          createTestClock: (options) => {
+            const inner = harness.createTestClock(options)
+            return {
+              ...inner,
+              clock: {
+                ...inner.clock,
+                after: (_ms, run) => { run(); return () => {} },
+              },
+            }
+          },
+        }
+        let inlineAfterCaught: unknown
+        try {
+          await runOnce(inlineAfterHarness, {
+            id: 'inline-after-rejected',
+            regime: 'ordinary-fractional',
+            initialWall: 0,
+            ops: [{ kind: 'after', id: 'w', ms: 10 }],
+          })
+        } catch (error) {
+          inlineAfterCaught = error
+        }
+        expect(inlineAfterCaught).toBeInstanceOf(CorpusFailureError)
+        expect((inlineAfterCaught as CorpusFailureError).identity.invariant).toBe('post-after-dispatch-count')
+
+        const inlineSetWallHarness: CorpusHarness = {
+          ...harness,
+          createTestClock: (options) => {
+            const inner = harness.createTestClock(options)
+            let savedRun: (() => void) | undefined
+            return {
+              ...inner,
+              clock: {
+                ...inner.clock,
+                after: (ms, run) => { savedRun = run; return inner.clock.after(ms, run) },
+              },
+              setWall: (w) => { inner.setWall(w); savedRun?.() },
+            }
+          },
+        }
+        let inlineSetWallCaught: unknown
+        try {
+          await runOnce(inlineSetWallHarness, {
+            id: 'inline-setWall-rejected',
+            regime: 'ordinary-fractional',
+            initialWall: 0,
+            ops: [{ kind: 'after', id: 'w', ms: 10 }, { kind: 'setWall', wall: 200 }],
+          })
+        } catch (error) {
+          inlineSetWallCaught = error
+        }
+        expect(inlineSetWallCaught).toBeInstanceOf(CorpusFailureError)
+        expect((inlineSetWallCaught as CorpusFailureError).identity.invariant).toBe('post-setWall-dispatch-count')
+
+        const inlineObserveHarness: CorpusHarness = {
+          ...harness,
+          createTestClock: (options) => {
+            const inner = harness.createTestClock(options)
+            let savedRun: (() => void) | undefined
+            return {
+              ...inner,
+              clock: {
+                ...inner.clock,
+                after: (ms, run) => { savedRun = run; return inner.clock.after(ms, run) },
+                now: () => { const v = inner.clock.now(); const r = savedRun; savedRun = undefined; r?.(); return v },
+              },
+            }
+          },
+        }
+        let inlineObserveCaught: unknown
+        try {
+          await runOnce(inlineObserveHarness, {
+            id: 'inline-observe-rejected',
+            regime: 'ordinary-fractional',
+            initialWall: 0,
+            ops: [{ kind: 'after', id: 'w', ms: 10 }, { kind: 'observe' }],
+          })
+        } catch (error) {
+          inlineObserveCaught = error
+        }
+        expect(inlineObserveCaught).toBeInstanceOf(CorpusFailureError)
+        expect((inlineObserveCaught as CorpusFailureError).identity.invariant).toBe('post-observe-dispatch-count')
+
+        if (harness.supportsWall) {
+          const inlineUntilHarness: CorpusHarness = {
+            ...harness,
+            createTestClock: (options) => {
+              const inner = harness.createTestClock(options) as DeadlineTestClock
+              return {
+                ...inner,
+                clock: {
+                  ...inner.clock,
+                  until: (_target: number, run: () => void) => { run(); return () => {} },
+                },
+              } as VariantTestClock
+            },
+          }
+          let inlineUntilCaught: unknown
+          try {
+            await runOnce(inlineUntilHarness, {
+              id: 'inline-until-rejected',
+              regime: 'ordinary-fractional',
+              initialWall: 0,
+              ops: [{ kind: 'until', id: 'd', target: 100 }],
+            })
+          } catch (error) {
+            inlineUntilCaught = error
+          }
+          expect(inlineUntilCaught).toBeInstanceOf(CorpusFailureError)
+          expect((inlineUntilCaught as CorpusFailureError).identity.invariant).toBe('post-until-dispatch-count')
+        }
+      }
 
       // On wall-capable profiles, reduction must refuse dropping a required `observe()` that would turn the contract
       // failure into a `HarnessScopeError('unsupported-observation-protocol')`.

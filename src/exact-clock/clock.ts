@@ -677,7 +677,11 @@ export class ClockController {
         // A deadline whose time comes while suspended became due no earlier than this.
         if (deadlines.length > 0) look(raw)
       } finally {
-        disarm()
+        if (!arming) {
+          arming = true
+          try { disarm() } finally { rearm = false; arming = false }
+          arm()
+        }
       }
     }
     this.resume = () => {

@@ -1,0 +1,25 @@
+\definecolor{NavyBlue}{HTML}{214E73}
+\usepackage{fancyhdr}
+\usepackage{fvextra}
+\usepackage{needspace}
+\usepackage{caption}
+\usepackage{float}
+\captionsetup{font=small,labelfont=bf}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\itshape What a Virtual Clock Must Preserve}
+\fancyhead[R]{\small Technical report}
+\fancyfoot[C]{\thepage}
+\setlength{\headheight}{14pt}
+\renewcommand{\headrulewidth}{0.25pt}
+\setlength{\emergencystretch}{3em}
+\widowpenalty=10000
+\clubpenalty=10000
+\brokenpenalty=10000
+\RecustomVerbatimEnvironment{Verbatim}{Verbatim}{breaklines,breakanywhere,fontsize=\small}
+\RecustomVerbatimEnvironment{Highlighting}{Verbatim}{commandchars=\\\{\},breaklines,breakanywhere,fontsize=\small}
+\AtBeginEnvironment{longtable}{\small}
+\AtBeginEnvironment{CSLReferences}{\small}
+\apptocmd{\CSLReferences}{\setlength{\itemsep}{0.7\baselineskip}}{}{}
+\renewcommand{\CSLRightInline}[1]{\parbox[t]{\linewidth - \csllabelwidth}{\raggedright\strut#1\strut}}
+\setcounter{tocdepth}{2}

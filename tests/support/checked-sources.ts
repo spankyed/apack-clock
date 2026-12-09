@@ -12,7 +12,7 @@ export class SourceContractError extends Error {
  * Assume–guarantee monitor around a `ClockSources` object.
  *
  * Assumes of the handed-in sources:
- * - `monotonic()` returns a finite number that never decreases.
+ * - `monotonic()` returns a finite number that never decreases and stays within finite differences of its first reading.
  * - `timer(ms, run)` returns a cancel function and never invokes `run` synchronously inline.
  * - `turn(run)` never invokes `run` synchronously inline.
  * - `wall()` may jump, regress, or be non-finite (no monotonicity assumed).
@@ -22,6 +22,7 @@ export class SourceContractError extends Error {
  * - At most one uncancelled, unfired underlying timer is active at any time.
  */
 export function checkedSources(sources: ClockSources): ClockSources {
+  let firstMonotonic: number | undefined
   let lastMonotonic = Number.NEGATIVE_INFINITY
   let activeTimers = 0
 
@@ -33,6 +34,11 @@ export function checkedSources(sources: ClockSources): ClockSources {
       }
       if (value < lastMonotonic) {
         throw new SourceContractError(`monotonic() went backward from ${lastMonotonic} to ${value}`)
+      }
+      if (firstMonotonic === undefined) {
+        firstMonotonic = value
+      } else if (!Number.isFinite(value - firstMonotonic)) {
+        throw new SourceContractError(`monotonic() span overflowed finite differences (${firstMonotonic} -> ${value})`)
       }
       lastMonotonic = value
       return value
@@ -48,26 +54,46 @@ export function checkedSources(sources: ClockSources): ClockSources {
       let live = true
       let inline = true
       activeTimers++
-      const cancel = sources.timer(ms, () => {
-        if (inline) {
-          throw new SourceContractError('timer(ms, run) invoked its callback synchronously inline')
-        }
+      let cancel: () => void
+      try {
+        cancel = sources.timer(ms, () => {
+          if (inline) {
+            throw new SourceContractError('timer(ms, run) invoked its callback synchronously inline')
+          }
+          if (live) {
+            live = false
+            activeTimers--
+          }
+          run()
+        })
+      } catch (error) {
         if (live) {
           live = false
           activeTimers--
         }
-        run()
-      })
+        throw error
+      }
       inline = false
       if (typeof cancel !== 'function') {
-        throw new SourceContractError(`timer(ms, run) must return a cancel function, got ${typeof cancel}`)
-      }
-      return () => {
         if (live) {
           live = false
           activeTimers--
         }
-        cancel()
+        throw new SourceContractError(`timer(ms, run) must return a cancel function, got ${typeof cancel}`)
+      }
+      let cancelling = false
+      return () => {
+        if (!live || cancelling) return
+        cancelling = true
+        try {
+          cancel()
+          if (live) {
+            live = false
+            activeTimers--
+          }
+        } finally {
+          cancelling = false
+        }
       }
     },
     turn: (run) => {

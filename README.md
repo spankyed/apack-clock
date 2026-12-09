@@ -159,19 +159,19 @@ Deadline-clock contract summary (see [docs/temporal-contract.md](docs/temporal-c
 ## Exact clock (`@apackdev/clock/exact-clock` & `/exact-clock/testing`, experimental)
 
 Research reference and experimental third profile implementing the exact-core contract: preserve exact binary64
-temporal information in $2^{-1074}$ ms `BigInt` units throughout scheduling, suspension accounting, and virtual
+temporal information in `2^-1074` ms `BigInt` units throughout scheduling, suspension accounting, and virtual
 progression, rounding only at observation (`monotonic()` nearest-even, `now()` downward) and host timer delivery
 boundaries.
 
 - **Exact duration construction & sub-ULP preservation:** `after(ms, run)` stores `at + floatToExact(Math.max(0, ms))`
   without binary64 rounding, so positive sub-ULP waits never collapse to `0` and `advance(ms)` adds the exact dyadic
-  value $E(\text{ms})$ without endpoint extension. Repartitioning `advance()` calls preserves the exact endpoint
-  whenever the sums of the embedded binary64 inputs agree ($E(a) + E(b) = E(c)$); it does not promise equality across
-  pre-rounded JavaScript additions such as `0.1 + 0.2` where $E(0.1) + E(0.2) \ne E(0.1 + 0.2)$. Whole-program trace
+  value `E(ms)` without endpoint extension. Repartitioning `advance()` calls preserves the exact endpoint
+  whenever the sums of the embedded binary64 inputs agree (`E(a) + E(b) = E(c)`); it does not promise equality across
+  pre-rounded JavaScript additions such as `0.1 + 0.2` where `E(0.1) + E(0.2) ≠ E(0.1 + 0.2)`. Whole-program trace
   equivalence additionally requires compatible observations, callback effects, and lifecycle operations.
 - **Exact suspension accounting:** `activeBase` and `resumeAnchor` are exact `BigInt` coordinates, eliminating
   intermediate float rounding and suspension-boundary overflow.
-- **Source authority & embedding:** Ordinary `Number` `ClockSources` readings are embedded into $2^{-1074}$ ms `BigInt`
+- **Source authority & embedding:** Ordinary `Number` `ClockSources` readings are embedded into `2^-1074` ms `BigInt`
   units exactly, while the companion virtual driver (`@apackdev/clock/exact-clock/testing`) can supply finer exact
   coordinates through the package-private exact adapter. Exact arithmetic preserves what a source supplies; it does not
   create precision or historical information absent from a source.
@@ -203,11 +203,11 @@ relies on these four contracts:
 - **`wall()`** returns milliseconds since 1970; it may jump, go back, or read non-finite (`now()` throws `RangeError` until a finite reading has been seen, and never follows it back after; default: `Date.now()`).
 - **`timer(ms, run)`** never invokes `run` inline and returns a cancel function; it may wake early, late, or stale. In return, the clock only passes finite `ms` in `(0, MAX_TIMER_MS]` (`0x7fffffff`) and keeps at most one timer set (default: `setTimeout` / `clearTimeout`).
 - **`turn(run)`** never invokes `run` inline and runs callbacks in the order asked (default: `setImmediate`, or a reused `MessageChannel` in browsers and Web Workers).
-- **Reentrancy boundary:** Controllers safely handle synchronous `abort`, `close()`, `suspend()`, `resume()`, and head cancellation triggered during `timer()` or `turn()` registration; arbitrary controller mutations inside `monotonic()` or `wall()` readers are outside the supported contract.
+- **Reentrancy boundary:** Controllers safely handle synchronous `abort`, `close()`, `suspend()`, `resume()`, and head cancellation triggered during `timer()`, `cancel()`, or `turn()` registration; arbitrary controller mutations inside `monotonic()` or `wall()` readers are outside the supported contract.
 
 ## What holds
 
-- **Nothing runs early (relative to the profile's authoritative deadline).** Duration is measured on the active monotonic timeline, and eligibility is checked again on every wake; an early timer runs nothing, and sub-millisecond host remainders round up so OS jitter never spins at `0 ms`. On the two `Number` profiles (`@apackdev/clock` and `@apackdev/clock/deadline-clock`), deadlines use ordinary IEEE-754 float64 addition `monotonic() + ms`, so positive delays smaller than half a ULP at the current monotonic timestamp collapse to `0`; on `@apackdev/clock/exact-clock`, positive sub-ULP waits are preserved in exact $2^{-1074}$ ms units.
+- **Nothing runs early (relative to the profile's authoritative deadline).** Duration is measured on the active monotonic timeline, and eligibility is checked again on every wake; an early timer runs nothing, and sub-millisecond host remainders round up so OS jitter never spins at `0 ms`. On the two `Number` profiles (`@apackdev/clock` and `@apackdev/clock/deadline-clock`), deadlines use ordinary IEEE-754 float64 addition `monotonic() + ms`, so positive delays smaller than half a ULP at the current monotonic timestamp collapse to `0`; on `@apackdev/clock/exact-clock`, positive sub-ULP waits are preserved in exact `2^-1074` ms units.
 - **Setting the time of day moves nothing `after` waits for.** Wall readings never construct or move stored duration deadlines (even when timer reconciliation in `deadline-clock` or `exact-clock` observes pending wall deadlines).
 - **`monotonic()` stays finite, never goes back, never exceeds raw `monotonic()`, and excludes suspended spans.** Measuring `clock.monotonic() - start` tracks the same active monotonic timeline as `after()` and `sleep()` across `suspend()`/`resume()` and `close()` (exact binary64 active time on the two `Number` profiles; nearest-even `Number` projection of the exact active coordinate on `exact-clock`).
 - **What `now()` says never goes back.** If `wall` moves backward or reads non-finite, `now()` keeps its last reading until `wall` passes it.
@@ -225,6 +225,7 @@ relies on these four contracts:
 - **Randomized traces with checked sources:** [tests/model.spec.ts](https://github.com/spankyed/apack-clock/blob/master/tests/model.spec.ts) (plus the `deadline-clock` and `exact-clock` model suites) runs seeded traces while [tests/contracts.spec.ts](https://github.com/spankyed/apack-clock/blob/master/tests/contracts.spec.ts) checks all four source contracts on every call.
 - **Executable complexity & build checks:** [scripts/package-check.mjs](https://github.com/spankyed/apack-clock/blob/master/scripts/package-check.mjs) verifies byte-for-byte build reproducibility, emitted size ceilings, `<= 1` armed timer, zero bidirectional cross-queue churn, tombstone-free cancellation, and ordered bulk promotion on `resume()` across compiled variants.
 - **Source-bound mutation testing:** `npm run mutants` mutates `src/` with no blanket suppressions, preserves raw Stryker scores, and runs [scripts/mutation-gate.mjs](https://github.com/spankyed/apack-clock/blob/master/scripts/mutation-gate.mjs) against [mutation-equivalents.json](https://github.com/spankyed/apack-clock/blob/master/mutation-equivalents.json) to fail CI on any unknown survivor, ignored mutant, incomplete run, or source/ledger drift.
+- **Technical report & experiments:** [docs/technical-report/](https://github.com/spankyed/apack-clock/tree/master/docs/technical-report) holds the v3.5 report (*What a Virtual Clock Must Preserve*), its editable source, build entry point, evidence ledger, and executable study harnesses.
 
 ## What it does not do
 
@@ -234,14 +235,11 @@ relies on these four contracts:
 
 ## Requirements & installing
 
-- **Runtime:** Node `>= 24.12.0`, or any browser / Web Worker with `performance.now`, `MessageChannel`, and `AbortSignal`.
+- **Runtime:** Node `>= 24.12.0`, or a modern browser / Web Worker with `performance.now()`, `MessageChannel`, and `AbortSignal`. The testing and exact entries also require native `BigInt` and the corresponding 64-bit binary-data APIs.
 - **Types:** TypeScript `>= 5.7` (tested against `ES2023` consumers with `skipLibCheck: false` and no `ESNext.Disposable`).
 
-This package is not published to npm. Each `master` commit whose CI passed gets a GitHub prerelease, `pkg-<commit>`,
-holding the packed tarball and its `SHA256SUMS`:
-
-```json
-"@apackdev/clock": "https://github.com/spankyed/apack-clock/releases/download/pkg-<commit>/apackdev-clock-0.1.0.tgz"
+```bash
+npm install @apackdev/clock
 ```
 
 ## License
