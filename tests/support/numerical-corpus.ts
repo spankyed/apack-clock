@@ -180,7 +180,7 @@ interface ProfileOracle {
   isSuspended(): boolean
   hasDeadlines(): boolean
   hasUnresolvedDeadline(id: string): boolean
-  hasPendingUncoupledAfter(): string | undefined
+  hasPendingUncoupledOp(): string | undefined
   waitingCount(): number
   elapsedAt(t: bigint): number
   activeAt(t: bigint): number
@@ -191,7 +191,7 @@ interface ProfileOracle {
   after(id: string, ms: number, opId: string): void
   until(id: string, target: number): void
   suspend(): void
-  resume(): void
+  resume(opId: string): void
   setWall(wall: number): void
   advanceEndpoint(ms: number): bigint
   allCertificates(): readonly Certificate[]
@@ -399,10 +399,11 @@ class NumberOracle implements ProfileOracle {
   suspendedRaw: number | undefined = undefined
   clear = 0
   /**
-   * Set when `after()` runs while deadlines wait and an internal `look()` would not be a provable no-op
-   * (`active !== clear` or `wall > said`). Cleared only by an immediate `observe()` at the exact same `(nowT, wall)`.
+   * Set when `after()` or `resume()` runs while deadlines wait and an internal `arm() -> look()` is not guaranteed to
+   * run (or not a provable no-op: `active !== clear` or `wall > said`). Cleared only by an immediate `observe()` at
+   * the exact same `(nowT, wall)`.
    */
-  pendingUncoupledAfterOp: string | undefined = undefined
+  pendingUncoupledOp: string | undefined = undefined
   nextTicket = 0
   readonly waits: NumberWait[] = []
   readonly deadlines: NumberDeadline[] = []
@@ -416,7 +417,11 @@ class NumberOracle implements ProfileOracle {
   isSuspended(): boolean { return this.suspendedRaw !== undefined }
   hasDeadlines(): boolean { return this.deadlines.length > 0 }
   hasUnresolvedDeadline(id: string): boolean { return this.deadlines.some((d) => d.id === id) }
-  hasPendingUncoupledAfter(): string | undefined { return this.pendingUncoupledAfterOp }
+  hasPendingUncoupledOp(): string | undefined { return this.pendingUncoupledOp }
+  private hasAlreadyEligibleWait(): boolean {
+    const at = this.currentActive()
+    return this.waits.some((w) => w.due <= at)
+  }
   waitingCount(): number { return this.waits.length + this.deadlines.length }
   elapsedAt(t: bigint): number { return oracleFloorF64(t, 'infinity') }
   wallAtT(t: bigint): number { return oracleFloorF64(this.wallBaseT + (t - this.wallAnchorT), 'infinity') }
@@ -457,7 +462,7 @@ class NumberOracle implements ProfileOracle {
   }
 
   observeCheckpoint(): number {
-    this.pendingUncoupledAfterOp = undefined
+    this.pendingUncoupledOp = undefined
     if (this.supportsWall && this.deadlines.length > 0) {
       this.lookAt(this.nowT, this.currentRaw())
       return this.said!
@@ -473,7 +478,7 @@ class NumberOracle implements ProfileOracle {
       const w = this.wallAtT(this.nowT)
       const wallCouldAdvance = Number.isFinite(w) && (this.said === undefined || w > this.said)
       if (at !== this.clear || wallCouldAdvance) {
-        this.pendingUncoupledAfterOp = opId
+        this.pendingUncoupledOp = opId
       }
     }
   }
@@ -494,7 +499,7 @@ class NumberOracle implements ProfileOracle {
     if (this.supportsWall && this.deadlines.length > 0) this.lookAt(this.nowT, raw)
   }
 
-  resume(): void {
+  resume(opId: string): void {
     if (this.suspendedRaw === undefined) return
     const raw = this.elapsedAt(this.nowT)
     if (raw !== this.suspendedRaw) {
@@ -502,7 +507,18 @@ class NumberOracle implements ProfileOracle {
       this.resumeAnchor = raw
     }
     this.suspendedRaw = undefined
-    if (this.supportsWall && this.deadlines.length > 0) this.lookAt(this.nowT, raw)
+    if (this.supportsWall && this.deadlines.length > 0) {
+      const at = this.activeAtRaw(raw)
+      const w = this.wallAtT(this.nowT)
+      const wallCouldAdvance = Number.isFinite(w) && (this.said === undefined || w > this.said)
+      if (this.hasAlreadyEligibleWait() && (at !== this.clear || wallCouldAdvance)) {
+        // An already-eligible wait may have left `turning === true` across a zero-span suspend, causing
+        // `resume() -> arm(raw)` to return early without `look(raw)`. Require an immediate `observe()`.
+        this.pendingUncoupledOp = opId
+      } else {
+        this.lookAt(this.nowT, raw)
+      }
+    }
   }
 
   setWall(wall: number): void {
@@ -616,10 +632,11 @@ class ExactOracle implements ProfileOracle {
   suspendedT: bigint | undefined = undefined
   clearT = 0n
   /**
-   * Set when `after()` runs while deadlines wait and an internal `look()` would not be a provable no-op
-   * (`activeT !== clearT` or `wall > said`). Cleared only by an immediate `observe()` at the exact same `(nowT, wall)`.
+   * Set when `after()` or `resume()` runs while deadlines wait and an internal `arm() -> look()` is not guaranteed to
+   * run (or not a provable no-op: `activeT !== clearT` or `wall > said`). Cleared only by an immediate `observe()` at
+   * the exact same `(nowT, wall)`.
    */
-  pendingUncoupledAfterOp: string | undefined = undefined
+  pendingUncoupledOp: string | undefined = undefined
   nextTicket = 0
   readonly waits: ExactWait[] = []
   readonly deadlines: ExactDeadline[] = []
@@ -631,7 +648,11 @@ class ExactOracle implements ProfileOracle {
   isSuspended(): boolean { return this.suspendedT !== undefined }
   hasDeadlines(): boolean { return this.deadlines.length > 0 }
   hasUnresolvedDeadline(id: string): boolean { return this.deadlines.some((d) => d.id === id) }
-  hasPendingUncoupledAfter(): string | undefined { return this.pendingUncoupledAfterOp }
+  hasPendingUncoupledOp(): string | undefined { return this.pendingUncoupledOp }
+  private hasAlreadyEligibleWait(): boolean {
+    const at = this.currentActiveT()
+    return this.waits.some((w) => w.dueT <= at)
+  }
   waitingCount(): number { return this.waits.length + this.deadlines.length }
   elapsedAt(t: bigint): number { return oracleNearestEvenF64(t) }
   // Exact profile deliberately saturates positive wall overflow to `Number.MAX_VALUE`.
@@ -673,7 +694,7 @@ class ExactOracle implements ProfileOracle {
   }
 
   observeCheckpoint(): number {
-    this.pendingUncoupledAfterOp = undefined
+    this.pendingUncoupledOp = undefined
     if (this.deadlines.length > 0) {
       this.lookAt(this.nowT, this.suspendedT ?? this.nowT)
       return this.said!
@@ -689,7 +710,7 @@ class ExactOracle implements ProfileOracle {
       const w = this.wallAtT(this.nowT)
       const wallCouldAdvance = Number.isFinite(w) && (this.said === undefined || w > this.said)
       if (at !== this.clearT || wallCouldAdvance) {
-        this.pendingUncoupledAfterOp = opId
+        this.pendingUncoupledOp = opId
       }
     }
   }
@@ -710,12 +731,21 @@ class ExactOracle implements ProfileOracle {
     if (this.deadlines.length > 0) this.lookAt(this.nowT, this.nowT)
   }
 
-  resume(): void {
+  resume(opId: string): void {
     if (this.suspendedT === undefined) return
     this.activeBaseT = this.activeAtT(this.suspendedT)
     this.resumeAnchorT = this.nowT
     this.suspendedT = undefined
-    if (this.deadlines.length > 0) this.lookAt(this.nowT, this.nowT)
+    if (this.deadlines.length > 0) {
+      const at = this.activeAtT(this.nowT)
+      const w = this.wallAtT(this.nowT)
+      const wallCouldAdvance = Number.isFinite(w) && (this.said === undefined || w > this.said)
+      if (this.hasAlreadyEligibleWait() && (at !== this.clearT || wallCouldAdvance)) {
+        this.pendingUncoupledOp = opId
+      } else {
+        this.lookAt(this.nowT, this.nowT)
+      }
+    }
   }
 
   setWall(wall: number): void {
@@ -826,17 +856,17 @@ export const runOnce = async (harness: CorpusHarness, rawHistory: CorpusHistory)
         subjectIds,
       })
 
-      // Supported black-box observation protocol: if an immediately preceding `after()` ran while deadlines waited
-      // and internal reconciliation was not a provable no-op, ONLY an immediate `observe()` at the exact same
-      // `(nowT, wall)` may couple the controller and oracle. Any other op immediately fails as a HarnessScopeError
-      // (a late `observe()` after `setWall` / `advance` / `next` / etc. can never erase an earlier divergence).
-      const pendingAfterOp = oracle.hasPendingUncoupledAfter()
-      if (pendingAfterOp !== undefined && op.kind !== 'observe') {
+      // Supported black-box observation protocol: if an immediately preceding `after()` or `resume()` ran while
+      // deadlines waited and internal `arm() -> look()` reconciliation was not guaranteed (or not a provable no-op),
+      // ONLY an immediate `observe()` at the exact same `(nowT, wall)` may couple the controller and oracle. Any
+      // other op immediately fails as a HarnessScopeError (a late `observe()` can never erase earlier divergence).
+      const pendingUncoupledOp = oracle.hasPendingUncoupledOp()
+      if (pendingUncoupledOp !== undefined && op.kind !== 'observe') {
         throw new HarnessScopeError(
           'unsupported-observation-protocol',
           ctx(
-            `uncoupled observation protocol violation: ${pendingAfterOp} registered after() while deadlines waited and ` +
-            `internal wall reconciliation was not a provable no-op. Insert an immediate observe() checkpoint before ${formatOp(op)}, ` +
+            `uncoupled observation protocol violation: ${pendingUncoupledOp} ran while deadlines waited and ` +
+            `internal wall reconciliation was not guaranteed/no-op. Insert an immediate observe() checkpoint before ${formatOp(op)}, ` +
             `or test automatic source observations via the coupled ClockController layer.`,
           ),
         )
@@ -867,7 +897,7 @@ export const runOnce = async (harness: CorpusHarness, rawHistory: CorpusHistory)
           t.suspend()
           break
         case 'resume':
-          oracle.resume()
+          oracle.resume(opId)
           t.resume()
           break
         case 'setWall':
@@ -1110,24 +1140,17 @@ const reproducesIdentity = async (
 }
 
 /**
- * Greedily reduces a failing history via prefix truncation and op-pruning while preserving both valid history shape
- * under the supported observation protocol and the exact `CorpusFailureIdentity` (`{ profile, invariant, opId, subjectIds }`).
- * Produces a reduced failing trace (not guaranteed globally minimal).
+ * Greedily reduces a failing history via O(1) prefix truncation to the failing `opId` followed by backward op-pruning,
+ * preserving both valid history shape under the supported observation protocol and the exact `CorpusFailureIdentity`
+ * (`{ profile, invariant, opId, subjectIds }`). Produces a reduced failing trace (not guaranteed globally minimal).
  */
 const reduceFailingHistory = async (
   harness: CorpusHarness,
   history: CorpusHistory,
   identity: CorpusFailureIdentity,
 ): Promise<CorpusHistory> => {
-  let ops = [...history.ops]
-  let lo = 1
-  let hi = ops.length
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1
-    if (await reproducesIdentity(harness, { ...history, ops: ops.slice(0, mid) }, identity)) hi = mid
-    else lo = mid + 1
-  }
-  ops = ops.slice(0, lo)
+  const failIdx = history.ops.findIndex((op) => op.opId === identity.opId)
+  let ops = failIdx >= 0 ? history.ops.slice(0, failIdx + 1) : [...history.ops]
   for (let i = ops.length - 2; i >= 0; i--) {
     const candidate = [...ops.slice(0, i), ...ops.slice(i + 1)]
     if (await reproducesIdentity(harness, { ...history, ops: candidate }, identity)) {
@@ -1563,6 +1586,35 @@ export const defineNumericalCorpus = (harness: CorpusHarness): void => {
               { kind: 'next' },
             ],
           },
+          {
+            id: 'uncoupled-zero-span-resume-while-turning',
+            regime: 'ordinary-fractional',
+            initialWall: 0,
+            ops: [
+              { kind: 'until', id: 'D', target: 100 },
+              { kind: 'after', id: 'W', ms: 0 },
+              { kind: 'suspend' },
+              { kind: 'setWall', wall: 200 },
+              { kind: 'resume' },
+              { kind: 'setWall', wall: 0 },
+              { kind: 'next' },
+            ],
+          },
+          {
+            id: 'late-observe-after-zero-span-resume-while-turning',
+            regime: 'ordinary-fractional',
+            initialWall: 0,
+            ops: [
+              { kind: 'until', id: 'D', target: 100 },
+              { kind: 'after', id: 'W', ms: 0 },
+              { kind: 'suspend' },
+              { kind: 'setWall', wall: 200 },
+              { kind: 'resume' },
+              { kind: 'setWall', wall: 0 },
+              { kind: 'observe' },
+              { kind: 'next' },
+            ],
+          },
         ]
         for (const history of unsupportedCases) {
           let caught: unknown
@@ -1574,6 +1626,23 @@ export const defineNumericalCorpus = (harness: CorpusHarness): void => {
           expect(caught, history.id).toBeInstanceOf(HarnessScopeError)
           expect((caught as HarnessScopeError).reason, history.id).toBe('unsupported-observation-protocol')
         }
+        // Positive counterpart: immediate `observe()` right after `resume()` couples wall=200 unconditionally even when turning===true.
+        await runCertifiedHistory(harness, {
+          id: 'coupled-zero-span-resume-immediate-observe',
+          regime: 'ordinary-fractional',
+          initialWall: 0,
+          ops: [
+            { kind: 'until', id: 'D', target: 100 },
+            { kind: 'after', id: 'W', ms: 0 },
+            { kind: 'suspend' },
+            { kind: 'setWall', wall: 200 },
+            { kind: 'resume' },
+            { kind: 'observe' },
+            { kind: 'setWall', wall: 0 },
+            { kind: 'next', checkTieArbitration: true, expectTiedIds: ['W', 'D'], expectCrossingKind: 'already-eligible', expectWinner: 'W' },
+            { kind: 'next', expectCrossingKind: 'already-eligible', expectWinner: 'D' },
+          ],
+        })
       })
     }
 
@@ -1660,6 +1729,70 @@ export const defineNumericalCorpus = (harness: CorpusHarness): void => {
       }
       expect(replayedErr).toBeInstanceOf(CorpusFailureError)
       expect(sameFailureIdentity((replayedErr as CorpusFailureError).identity, err.identity)).toBe(true)
+
+      // Reduction must refuse slices that drift to a different subject id (e.g. dropping wA so wB fails at the same opId).
+      const driftHistory: CorpusHistory = {
+        id: 'reducer-subject-drift-guard',
+        regime: 'ordinary-fractional',
+        initialWall: 0,
+        ops: [
+          { kind: 'after', id: 'wA', ms: 0.1 },
+          { kind: 'after', id: 'wB', ms: 0.2 },
+          { kind: 'next' },
+        ],
+      }
+      let driftCaught: unknown
+      try {
+        await runCertifiedHistory(faultyHarness, driftHistory)
+      } catch (error) {
+        driftCaught = error
+      }
+      expect(driftCaught).toBeInstanceOf(CorpusFailureError)
+      const driftErr = driftCaught as CorpusFailureError
+      expect(driftErr.identity).toEqual({
+        profile: harness.profile,
+        invariant: 'crossing-elapsed',
+        opId: 'op#2',
+        subjectIds: ['wA'],
+      })
+      expect(driftErr.reducedHistory!.ops.map((o) => (o.kind === 'after' ? o.id : o.kind))).toEqual(['wA', 'next'])
+
+      // On wall-capable profiles, reduction must refuse dropping a required `observe()` that would turn the contract
+      // failure into a `HarnessScopeError('unsupported-observation-protocol')`.
+      if (harness.supportsWall) {
+        const scopeGuardHistory: CorpusHistory = {
+          id: 'reducer-scope-error-guard',
+          regime: 'ordinary-fractional',
+          initialWall: 0,
+          ops: [
+            { kind: 'until', id: 'D', target: 100 },
+            { kind: 'advance', ms: 10 },
+            { kind: 'after', id: 'W', ms: 0 },
+            { kind: 'observe' },
+            { kind: 'setWall', wall: 1_000 },
+            { kind: 'next' },
+          ],
+        }
+        let scopeGuardCaught: unknown
+        try {
+          await runCertifiedHistory(faultyHarness, scopeGuardHistory)
+        } catch (error) {
+          scopeGuardCaught = error
+        }
+        expect(scopeGuardCaught).toBeInstanceOf(CorpusFailureError)
+        const sgErr = scopeGuardCaught as CorpusFailureError
+        expect(sgErr.identity.invariant).toBe('crossing-elapsed')
+        expect(sgErr.identity.subjectIds).toEqual(['W'])
+        // Replaying the reduced trace must NOT hit HarnessScopeError; it must reproduce the exact contract failure identity.
+        let sgReplay: unknown
+        try {
+          await runOnce(faultyHarness, deserializeHistory(serializeHistory(sgErr.reducedHistory!)))
+        } catch (error) {
+          sgReplay = error
+        }
+        expect(sgReplay).toBeInstanceOf(CorpusFailureError)
+        expect(sameFailureIdentity((sgReplay as CorpusFailureError).identity, sgErr.identity)).toBe(true)
+      }
     })
   })
 }
@@ -1673,6 +1806,8 @@ export interface CoupledControllerSources {
 
 export interface CoupledControllerLike {
   readonly waiting: () => number
+  readonly suspend: () => void
+  readonly resume: () => void
   readonly clock: {
     readonly monotonic: () => number
     readonly now: () => number
@@ -1848,6 +1983,73 @@ export const defineCoupledObservationTests = (
         expect(controller.clock.now()).toBe(1_000)
         expect(controller.waiting()).toBe(1)
         oracle.removeById('deadline')
+        expect(oracle.waitingCount()).toBe(1)
+      } finally {
+        controller.close()
+      }
+    })
+
+    it('matches the independent oracle on until(100) / after(0) / suspend() / setWall(200) / resume() / setWall(0) / next()', () => {
+      let rawMono = 0
+      let rawWall = 0
+      const turns: Array<() => void> = []
+      const observedWalls: RecordedWallObservation[] = []
+      let synced = 0
+      const seen: string[] = []
+
+      const oracle = profile === 'exact' ? new ExactOracle(0) : new NumberOracle(0, true)
+
+      const controller = createController({
+        monotonic: () => rawMono,
+        wall: () => {
+          observedWalls.push({ rawMono, rawWall })
+          return rawWall
+        },
+        timer: () => () => {},
+        turn: (run) => { turns.push(run) },
+      })
+
+      try {
+        // 1. Register until(100) and after(0) (which queues a turn, setting turning=true).
+        controller.clock.until(100, () => { seen.push('D') })
+        synced = applyRecordedObservations(oracle, observedWalls, synced)
+        oracle.deadlines.push({
+          kind: 'deadline',
+          id: 'D',
+          ticket: oracle.nextTicket++,
+          target: 100,
+          targetT: oracleExactOf(100),
+        })
+        if (oracle instanceof ExactOracle) {
+          oracle.waits.push({ kind: 'wait', id: 'W', ticket: oracle.nextTicket++, dueT: oracleExactOf(0) })
+        } else {
+          oracle.waits.push({ kind: 'wait', id: 'W', ticket: oracle.nextTicket++, due: 0 })
+        }
+        controller.clock.after(0, () => { seen.push('W') })
+        synced = applyRecordedObservations(oracle, observedWalls, synced)
+
+        // 2. Zero-span suspend, jump wall to 200, resume while turning===true (so arm() skips look()), then reset wall to 0.
+        controller.suspend()
+        synced = applyRecordedObservations(oracle, observedWalls, synced)
+        rawWall = 200
+        const obsBeforeResume = observedWalls.length
+        controller.resume()
+        // Confirm controller skipped wall observation on resume() because turning was still true.
+        expect(observedWalls.length).toBe(obsBeforeResume)
+        rawWall = 0
+
+        // 3. First turn runs W at monotonic=0, wall=0; D remains unresolved (waiting=1) on both controller and coupled oracle.
+        expect(turns.length).toBe(1)
+        turns.shift()!()
+        synced = applyRecordedObservations(oracle, observedWalls, synced)
+        const winner = oracle.pickArbitrationWinnerAt(oracleExactOf(0))
+        expect(winner.id).toBe('W')
+        expect(seen).toEqual(['W'])
+        expect(controller.clock.monotonic()).toBe(0)
+        expect(controller.clock.now()).toBe(0)
+        expect(controller.waiting()).toBe(1)
+        oracle.removeById('W')
+        expect(oracle.hasUnresolvedDeadline('D')).toBe(true)
         expect(oracle.waitingCount()).toBe(1)
       } finally {
         controller.close()
