@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { ClockController } from '../../src/exact-clock/clock.ts'
 import { exactMonotonicSources, exactToFloat, exactToFloor, floatToExact } from '../../src/exact-clock/exact.ts'
 import { TestClock, type TestClockOptions } from '../../src/exact-clock/testing.ts'
-import { defineNumericalCorpus } from '../support/numerical-corpus.ts'
+import { defineCoupledObservationTests, defineNumericalCorpus } from '../support/numerical-corpus.ts'
 import { oracleHex } from '../support/numerical-oracle.ts'
 import { defineDeadlineRegistrationLifecycleTests, defineMessageChannelSubprocessTests, defineRegistrationLifecycleTests } from '../support/registration-lifecycle.ts'
 
@@ -446,6 +446,14 @@ describe('shared exact active-time prototype contract', () => {
       expect(t.elapsed()).toBe(10)
     }, { wall: 1_000 })
   })
+
+  it('saturates positive virtual wall overflow to Number.MAX_VALUE without losing finite observations', async () => {
+    await withTestClock(async (t) => {
+      await t.advance(Number.MAX_VALUE)
+      expect(t.elapsed()).toBe(Number.MAX_VALUE)
+      expect(t.clock.now()).toBe(Number.MAX_VALUE)
+    }, { wall: Number.MAX_VALUE })
+  })
 })
 
 defineNumericalCorpus({
@@ -454,6 +462,7 @@ defineNumericalCorpus({
   supportsWall: true,
   createTestClock: (options) => new TestClock(options),
 })
+defineCoupledObservationTests('@apackdev/clock/exact-clock', 'exact', (sources) => new ClockController(sources))
 
 // Secondary differential addition (Experiment A): generated equal-authority histories comparing ordinary Number
 // `ClockSources` against `exactMonotonicSources` when every sample lands on an exact binary64 coordinate.

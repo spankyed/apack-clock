@@ -43,10 +43,20 @@ export const ORACLE_TWO_POW_1024 = 1n << 2098n
 const MAX_VALUE_BITS = oracleToBits(Number.MAX_VALUE)
 const NEAREST_EVEN_OVERFLOW_THRESHOLD = ORACLE_MAX_EXACT + (1n << 2044n)
 
-/** Independent downward-rounding oracle (`floor_f64`) over the declared saturation domain. */
-export const oracleFloorF64 = (n: bigint): number => {
-  if (n >= ORACLE_TWO_POW_1024) return Number.POSITIVE_INFINITY
-  if (n > ORACLE_MAX_EXACT) return Number.MAX_VALUE
+export type PositiveOverflowPolicy = 'infinity' | 'saturate-max'
+
+/**
+ * Independent downward-rounding oracle (`floor_f64`) over the declared saturation domain.
+ * - `'infinity'` (default, `Number` drivers): `(MAX, 2^1024)` saturates to `Number.MAX_VALUE`, `>= 2^1024` maps to `+Infinity`.
+ * - `'saturate-max'` (`exact-clock` wall projection): every value `> MAX` saturates to `Number.MAX_VALUE`.
+ */
+export const oracleFloorF64 = (n: bigint, positiveOverflow: PositiveOverflowPolicy = 'infinity'): number => {
+  if (positiveOverflow === 'saturate-max') {
+    if (n > ORACLE_MAX_EXACT) return Number.MAX_VALUE
+  } else {
+    if (n >= ORACLE_TWO_POW_1024) return Number.POSITIVE_INFINITY
+    if (n > ORACLE_MAX_EXACT) return Number.MAX_VALUE
+  }
   if (n < -ORACLE_MAX_EXACT) return Number.NEGATIVE_INFINITY
   if (n === 0n) return 0
   const neg = n < 0n
