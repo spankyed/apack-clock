@@ -107,15 +107,19 @@ Raw scores and acceptance-gate outcomes remain strictly separate; `13` surviving
 
 ---
 
-## Post-v3.5 archival maintenance verification (PR #33)
+## Post-v3.5 archival maintenance verification (`9a81371`, PR #33)
 
-Following the final pre-archival audit of PR #33, four targeted corrections were applied separately from the frozen v3.5 report (`manuscript.md`, `report.pdf`, historical experiment pins, and the published `report-v3.5` archive remain unchanged):
+Following the final pre-archival audit of PR #33, four targeted corrections were applied at `9a813718acfca2c22f10508f2e1b937e9a575bc6`, separately from the frozen v3.5 report (`manuscript.md`, `report.pdf`, historical experiment pins, and the published `report-v3.5` archive remain unchanged):
 
 - **F1 (production `suspend()` reentrant-cancellation guard):** Guarded `disarm()` during `suspend()` across `src/clock.ts`, `src/deadline-clock/clock.ts`, and `src/exact-clock/clock.ts`, updated `mutation-equivalents.json` source hashes, and added shared lifecycle regressions in `tests/support/registration-lifecycle.ts` covering top-level `suspend() -> cancel() -> resume()` (and `resume + after/close/suspend`), nested `from.timer() -> suspend(); resume()`, and throwing `cancel()` recovery.
 - **F2 & F3 (Experiment C sample consumer):** Removed `{ once: true }` on outer abort forwarding listeners and moved `clock.until()` inside `try/finally` in [`experiments/experiment-c/consumer.ts`](experiments/experiment-c/consumer.ts), extending [`experiments/experiment-c/experiment-c.spec.ts`](experiments/experiment-c/experiment-c.spec.ts) to `12` maintained tests (`112` positive schedules unchanged).
 - **F4 (refresh runner provenance):** Updated [`experiments/scripts/refresh-v35.py`](experiments/scripts/refresh-v35.py) preflight and postflight checks to reject any tracked modification via `git status --porcelain --untracked-files=no`, verified dirty tracked-test rejection before manifest creation, and re-verified a clean pinned refresh at `82bd825` / `625ed74`.
 
-Local macOS arm64 / Node `v24.16.0` verification on the corrected tree: `npm run typecheck`, `npm run typecheck:floor`, `npm test` (`415` passed / `6` skipped), `npm run test:browser` (`69` files, `1,236` passed / `27` skipped across Chromium, Firefox, and WebKit), `npm run workflows:check`, `npm run mutants:check`, `npm run package:check` (within existing size ceilings), `npm run package:lint` (`publint --strict` + `attw`), `npm run package:smoke`, and all three Stryker mutation gates:
+Local macOS arm64 / Node `v24.16.0` commands and results at `9a81371`:
+- `npm run typecheck`, `npm run typecheck:floor`, `npm run workflows:check`, `npm run mutants:check` (`10/10`), `npm run package:check` (within existing ceilings), `npm run package:lint` (`publint --strict` + `attw`), `npm run package:smoke`: all passed.
+- `npm test`: `415` passed / `6` skipped; `npm run test:browser`: `69` files, `1,236` passed / `27` skipped across Chromium, Firefox, and WebKit.
+- `node --test docs/technical-report/experiments/experiment-c/experiment-c.spec.ts`: `12/12` passed (`112` positive schedules).
+- `CLOCK_VARIANT={clock,deadline-clock,exact-clock} npm run mutants`: all three mutation gates passed:
 
 | Profile | Killed | Timeout | Ledger-matched equivalents verified | Ignored / No cov / Errors | Total | Raw Stryker score | Gate outcome |
 |---|---:|---:|---|---:|---:|---:|---|

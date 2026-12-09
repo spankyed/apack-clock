@@ -40,7 +40,7 @@ python3 docs/technical-report/experiments/scripts/refresh-v35.py \
   --orderings /absolute/orderings
 ```
 
-Outputs are written to `docs/technical-report/experiments/results/current/` (override with `--out`). This runs A1/A2 + signed-zero witnesses, independently verifies all 423 embeddings in Python `Fraction`, runs D1, executes the three maintained conformance suites, runs Study S (`1,200` observation-protocol histories), and stages canonical Experiment C (`11` specification tests, `112` explored schedules).
+Outputs are written to `docs/technical-report/experiments/results/current/` (override with `--out`). This runs A1/A2 + signed-zero witnesses, independently verifies all 423 embeddings in Python `Fraction`, runs D1, executes the three maintained conformance suites, runs Study S (`1,200` observation-protocol histories), and stages canonical Experiment C (`12` maintained specification tests — `11` in the frozen v3.5 archive — and `112` explored schedules).
 
 To run canonical Experiment C directly against the current checkout or a pinned checkout:
 

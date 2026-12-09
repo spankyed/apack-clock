@@ -137,12 +137,14 @@ describe('Experiment C: final bounded conformance study', () => {
       const t2 = new TC({ wall: 0 })
       const ac2 = new AbortController()
       const { transport: tr2, attempts: att2 } = makeManualTransport(t2.clock, () => {})
-      const done2 = runReliableRequest(t2.clock, tr2, DEFAULT_POLICY, { signal: ac2.signal })
+      let settled2 = false
+      const done2 = runReliableRequest(t2.clock, tr2, DEFAULT_POLICY, { signal: ac2.signal }).then((r) => { settled2 = true; return r })
       await t2.advance(30)
       ac2.signal.dispatchEvent(new Event('abort'))
       await t2.advance(20)
       ac2.abort('actual-cancel')
       await t2.advance(0)
+      assert.equal(settled2, true)
       assert.equal(t2.waiting(), 0)
       await t2.advance(25)
       att2[0]!.deliver('late-reply')
@@ -159,6 +161,7 @@ describe('Experiment C: final bounded conformance study', () => {
       const ac = new AbortController()
       const { transport, attempts } = makeManualTransport(t.clock, () => {})
       let innerAborted = false
+      let settled = false
       const done = runWithWallDeadline(
         t.clock,
         1_000,
@@ -167,12 +170,13 @@ describe('Experiment C: final bounded conformance study', () => {
           return runReliableRequest(t.clock, transport, DEFAULT_POLICY, { signal: innerSignal })
         },
         { signal: ac.signal },
-      )
+      ).then((r) => { settled = true; return r })
       await t.advance(30)
       ac.signal.dispatchEvent(new Event('abort'))
       await t.advance(20)
       ac.abort('wrapper-cancel')
       await t.advance(0)
+      assert.equal(settled, true)
       assert.equal(innerAborted, true)
       assert.equal(t.waiting(), 0)
       await t.advance(25)

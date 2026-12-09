@@ -434,8 +434,8 @@ export const defineRegistrationLifecycleTests = (
             armedId = id
             armedRun = run
             return () => {
-              live.delete(id)
               if (id === 1) host.clock.after(5, () => {})
+              live.delete(id)
             }
           },
         })
@@ -469,11 +469,11 @@ export const defineRegistrationLifecycleTests = (
             return () => {
               if (!cancelled) {
                 cancelled = true
-                live.delete(id)
                 if (id === 1) {
                   host.suspend()
                   host.resume()
                 }
+                live.delete(id)
               }
             }
           },

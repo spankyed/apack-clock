@@ -28,14 +28,8 @@
     {
       "file": "src/clock.ts",
       "location": {
-        "start": {
-          "line": 90,
-          "column": 40
-        },
-        "end": {
-          "line": 90,
-          "column": 53
-        }
+        "start": { "line": 90, "column": 40 },
+        "end": { "line": 90, "column": 53 }
       },
       "mutatorName": "EqualityOperator",
       "original": "a.seq < b.seq",
@@ -45,14 +39,8 @@
     {
       "file": "src/clock.ts",
       "location": {
-        "start": {
-          "line": 250,
-          "column": 17
-        },
-        "end": {
-          "line": 250,
-          "column": 22
-        }
+        "start": { "line": 250, "column": 17 },
+        "end": { "line": 250, "column": 22 }
       },
       "mutatorName": "BooleanLiteral",
       "original": "false",
@@ -62,14 +50,8 @@
     {
       "file": "src/testing.ts",
       "location": {
-        "start": {
-          "line": 28,
-          "column": 49
-        },
-        "end": {
-          "line": 28,
-          "column": 54
-        }
+        "start": { "line": 28, "column": 49 },
+        "end": { "line": 28, "column": 54 }
       },
       "mutatorName": "EqualityOperator",
       "original": "a > b",
@@ -79,14 +61,8 @@
     {
       "file": "src/deadline-clock/clock.ts",
       "location": {
-        "start": {
-          "line": 133,
-          "column": 40
-        },
-        "end": {
-          "line": 133,
-          "column": 57
-        }
+        "start": { "line": 133, "column": 40 },
+        "end": { "line": 133, "column": 57 }
       },
       "mutatorName": "EqualityOperator",
       "original": "a.order < b.order",
@@ -96,14 +72,8 @@
     {
       "file": "src/deadline-clock/testing.ts",
       "location": {
-        "start": {
-          "line": 30,
-          "column": 49
-        },
-        "end": {
-          "line": 30,
-          "column": 54
-        }
+        "start": { "line": 30, "column": 49 },
+        "end": { "line": 30, "column": 54 }
       },
       "mutatorName": "EqualityOperator",
       "original": "a > b",
@@ -113,14 +83,8 @@
     {
       "file": "src/deadline-clock/testing.ts",
       "location": {
-        "start": {
-          "line": 32,
-          "column": 49
-        },
-        "end": {
-          "line": 32,
-          "column": 59
-        }
+        "start": { "line": 32, "column": 49 },
+        "end": { "line": 32, "column": 59 }
       },
       "mutatorName": "EqualityOperator",
       "original": "a - b < 0n",
@@ -130,14 +94,8 @@
     {
       "file": "src/exact-clock/exact.ts",
       "location": {
-        "start": {
-          "line": 53,
-          "column": 7
-        },
-        "end": {
-          "line": 53,
-          "column": 25
-        }
+        "start": { "line": 53, "column": 7 },
+        "end": { "line": 53, "column": 25 }
       },
       "mutatorName": "EqualityOperator",
       "original": "magnitude < HIDDEN",
@@ -147,14 +105,8 @@
     {
       "file": "src/exact-clock/clock.ts",
       "location": {
-        "start": {
-          "line": 145,
-          "column": 40
-        },
-        "end": {
-          "line": 145,
-          "column": 57
-        }
+        "start": { "line": 145, "column": 40 },
+        "end": { "line": 145, "column": 57 }
       },
       "mutatorName": "EqualityOperator",
       "original": "a.order < b.order",
@@ -164,14 +116,8 @@
     {
       "file": "src/exact-clock/clock.ts",
       "location": {
-        "start": {
-          "line": 384,
-          "column": 13
-        },
-        "end": {
-          "line": 384,
-          "column": 28
-        }
+        "start": { "line": 384, "column": 13 },
+        "end": { "line": 384, "column": 28 }
       },
       "mutatorName": "ConditionalExpression",
       "original": "latest !== said",
@@ -181,14 +127,8 @@
     {
       "file": "src/exact-clock/clock.ts",
       "location": {
-        "start": {
-          "line": 464,
-          "column": 30
-        },
-        "end": {
-          "line": 464,
-          "column": 48
-        }
+        "start": { "line": 464, "column": 30 },
+        "end": { "line": 464, "column": 48 }
       },
       "mutatorName": "ConditionalExpression",
       "original": "wait !== undefined",
@@ -198,14 +138,8 @@
     {
       "file": "src/exact-clock/clock.ts",
       "location": {
-        "start": {
-          "line": 477,
-          "column": 22
-        },
-        "end": {
-          "line": 477,
-          "column": 44
-        }
+        "start": { "line": 477, "column": 22 },
+        "end": { "line": 477, "column": 44 }
       },
       "mutatorName": "EqualityOperator",
       "original": "left > MAX_TIMER_EXACT",
@@ -215,14 +149,8 @@
     {
       "file": "src/exact-clock/testing.ts",
       "location": {
-        "start": {
-          "line": 23,
-          "column": 49
-        },
-        "end": {
-          "line": 23,
-          "column": 54
-        }
+        "start": { "line": 23, "column": 49 },
+        "end": { "line": 23, "column": 54 }
       },
       "mutatorName": "EqualityOperator",
       "original": "a > b",
@@ -232,14 +160,8 @@
     {
       "file": "src/exact-clock/testing.ts",
       "location": {
-        "start": {
-          "line": 25,
-          "column": 49
-        },
-        "end": {
-          "line": 25,
-          "column": 59
-        }
+        "start": { "line": 25, "column": 49 },
+        "end": { "line": 25, "column": 59 }
       },
       "mutatorName": "EqualityOperator",
       "original": "a - b < 0n",
