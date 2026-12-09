@@ -36,9 +36,66 @@ export type CorpusOp =
   | { readonly kind: 'suspend' }
   | { readonly kind: 'resume' }
   | { readonly kind: 'setWall'; readonly wall: number }
+  | { readonly kind: 'observe' }
   | { readonly kind: 'after'; readonly id: string; readonly ms: number }
   | { readonly kind: 'until'; readonly id: string; readonly target: number }
-  | { readonly kind: 'next'; readonly checkTieArbitration?: boolean }
+  | {
+      readonly kind: 'next'
+      readonly checkTieArbitration?: boolean
+      readonly expectCrossingKind?: 'already-eligible' | 'strict-future'
+      readonly expectWinner?: string
+    }
+
+export type CorpusFailureCategory =
+  | 'invalid-history'
+  | 'uncoupled-observation'
+  | 'observe-wall'
+  | 'advance-sequence'
+  | 'advance-callback-elapsed'
+  | 'advance-callback-active'
+  | 'advance-callback-wall'
+  | 'post-advance-elapsed'
+  | 'post-advance-monotonic'
+  | 'post-advance-wall'
+  | 'post-advance-waiting'
+  | 'next-idle-return'
+  | 'next-idle-elapsed'
+  | 'next-dispatch-return'
+  | 'next-dispatch-count'
+  | 'next-unknown-id'
+  | 'crossing-minimum'
+  | 'crossing-elapsed'
+  | 'crossing-active'
+  | 'crossing-wall'
+  | 'crossing-kind'
+  | 'crossing-strict-future-advance'
+  | 'crossing-predecessor'
+  | 'crossing-lower-bound-t'
+  | 'crossing-lower-bound-elapsed'
+  | 'arbitration-winner'
+  | 'expected-winner'
+  | 'post-next-waiting'
+
+export class CorpusFailureError extends Error {
+  readonly category: CorpusFailureCategory
+  constructor(category: CorpusFailureCategory, message: string) {
+    super(message)
+    this.name = 'CorpusFailureError'
+    this.category = category
+  }
+}
+
+const failCorpus = (category: CorpusFailureCategory, message: string): never => {
+  throw new CorpusFailureError(category, `[category:${category}] ${message}`)
+}
+
+const assertCorpus = (category: CorpusFailureCategory, condition: boolean, message: string): void => {
+  if (!condition) failCorpus(category, message)
+}
+
+const assertCorpusEq = <T>(category: CorpusFailureCategory, actual: T, expected: T, message: string): void => {
+  if (!Object.is(actual, expected)) failCorpus(category, `${message} (expected ${String(expected)}, got ${String(actual)})`)
+}
 
 export interface CorpusHistory {
   readonly id: string
@@ -79,6 +136,8 @@ interface Certificate<C extends BaseCandidate = BaseCandidate> {
   readonly crossingKind: 'already-eligible' | 'strict-future'
 }
 
+type UncoupledHook = (detail: string) => never
+
 interface ProfileOracle {
   nowT: bigint
   isSuspended(): boolean
@@ -88,15 +147,16 @@ interface ProfileOracle {
   activeAt(t: bigint): number
   currentActive(): number
   observeWallAt(t: bigint): number
+  observeCheckpoint(onUncoupled: UncoupledHook): number
   after(id: string, ms: number): void
-  until(id: string, target: number): void
-  suspend(): void
-  resume(): void
+  until(id: string, target: number, onUncoupled: UncoupledHook): void
+  suspend(onUncoupled: UncoupledHook): void
+  resume(onUncoupled: UncoupledHook): void
   setWall(wall: number): void
   advanceEndpoint(ms: number): bigint
   allCertificates(): readonly Certificate[]
   assertStrictFuturePredecessor(cert: Certificate, minT: bigint, ctx: (detail: string) => string): void
-  pickArbitrationWinnerAt(minT: bigint): { readonly id: string }
+  pickArbitrationWinnerAt(minT: bigint, onUncoupled: UncoupledHook): { readonly id: string }
   removeById(id: string): void
 }
 
@@ -104,9 +164,16 @@ const formatOp = (op: CorpusOp): string => {
   switch (op.kind) {
     case 'advance': return `advance(${oracleHex(op.ms)})`
     case 'setWall': return `setWall(${oracleHex(op.wall)})`
+    case 'observe': return 'observe()'
     case 'after': return `after(${JSON.stringify(op.id)}, ${oracleHex(op.ms)})`
     case 'until': return `until(${JSON.stringify(op.id)}, ${oracleHex(op.target)})`
-    case 'next': return op.checkTieArbitration ? 'next(checkTie)' : 'next()'
+    case 'next': {
+      const parts: string[] = []
+      if (op.checkTieArbitration) parts.push('checkTie')
+      if (op.expectCrossingKind) parts.push(`kind=${op.expectCrossingKind}`)
+      if (op.expectWinner) parts.push(`winner=${JSON.stringify(op.expectWinner)}`)
+      return parts.length > 0 ? `next(${parts.join(', ')})` : 'next()'
+    }
     case 'suspend': return 'suspend()'
     case 'resume': return 'resume()'
   }
@@ -124,6 +191,44 @@ const failContext = (history: CorpusHistory, profile: CorpusProfile, opIndex: nu
     `Replayable prefix (${opIndex + 1} ops):`,
     formatTrace(history, opIndex),
   ].join('\n')
+}
+
+const validateHistoryShape = (harness: CorpusHarness, history: CorpusHistory): string | undefined => {
+  const initialWall = history.initialWall ?? 0
+  if (!Number.isFinite(initialWall)) return `non-finite initialWall ${String(initialWall)}`
+  const seenIds = new Set<string>()
+  for (let i = 0; i < history.ops.length; i++) {
+    const op = history.ops[i]!
+    switch (op.kind) {
+      case 'advance':
+        if (!Number.isFinite(op.ms) || op.ms < 0) return `op#${i} invalid advance(${String(op.ms)})`
+        break
+      case 'setWall':
+        if (!Number.isFinite(op.wall)) return `op#${i} invalid setWall(${String(op.wall)})`
+        break
+      case 'after':
+        if (!Number.isFinite(op.ms)) return `op#${i} invalid after(${String(op.ms)})`
+        if (seenIds.has(op.id)) return `op#${i} duplicate candidate id ${JSON.stringify(op.id)}`
+        seenIds.add(op.id)
+        break
+      case 'until':
+        if (!harness.supportsWall) return `op#${i} until() requires a deadline-capable harness`
+        if (!Number.isFinite(op.target)) return `op#${i} invalid until(${String(op.target)})`
+        if (seenIds.has(op.id)) return `op#${i} duplicate candidate id ${JSON.stringify(op.id)}`
+        seenIds.add(op.id)
+        break
+      case 'next':
+        if (op.expectWinner !== undefined && !seenIds.has(op.expectWinner)) {
+          return `op#${i} expectWinner ${JSON.stringify(op.expectWinner)} was never registered before next()`
+        }
+        break
+      case 'suspend':
+      case 'resume':
+      case 'observe':
+        break
+    }
+  }
+  return undefined
 }
 
 const maxBig = (a: bigint, b: bigint): bigint => (a >= b ? a : b)
@@ -154,6 +259,8 @@ class NumberOracle implements ProfileOracle {
   resumeAnchor = 0
   suspendedRaw: number | undefined = undefined
   clear = 0
+  /** Upper bound on the controller's internal `clear` when an uncoupled `after()` ran while deadlines waited. */
+  uncertainClearMax: number | undefined = undefined
   nextTicket = 0
   readonly waits: NumberWait[] = []
   readonly deadlines: NumberDeadline[] = []
@@ -167,8 +274,8 @@ class NumberOracle implements ProfileOracle {
   isSuspended(): boolean { return this.suspendedRaw !== undefined }
   hasDeadlines(): boolean { return this.deadlines.length > 0 }
   waitingCount(): number { return this.waits.length + this.deadlines.length }
-  elapsedAt(t: bigint): number { return oracleFloorF64(t) }
-  wallAtT(t: bigint): number { return oracleFloorF64(this.wallBaseT + (t - this.wallAnchorT)) }
+  elapsedAt(t: bigint): number { return oracleFloorF64(t, 'infinity') }
+  wallAtT(t: bigint): number { return oracleFloorF64(this.wallBaseT + (t - this.wallAnchorT), 'infinity') }
   activeAtRaw(raw: number): number { return Math.min(this.activeBase + (raw - this.resumeAnchor), raw) }
   activeAt(t: bigint): number { return this.activeAtRaw(this.elapsedAt(t)) }
   currentRaw(): number { return this.suspendedRaw ?? this.elapsedAt(this.nowT) }
@@ -176,22 +283,33 @@ class NumberOracle implements ProfileOracle {
 
   effectiveSaidAt(t: bigint): number {
     const w = this.wallAtT(t)
+    if (!Number.isFinite(w)) return this.said ?? w
     return this.said === undefined ? w : Math.max(this.said, w)
   }
 
   observeWallAt(t: bigint): number {
-    this.said = this.effectiveSaidAt(t)
-    return this.said
+    const nextSaid = this.effectiveSaidAt(t)
+    if (Number.isFinite(nextSaid)) this.said = nextSaid
+    return this.said!
   }
 
-  lookAt(t: bigint, raw: number): void {
+  lookAt(t: bigint, raw: number, onUncoupled: UncoupledHook): void {
     const wall = this.wallAtT(t)
-    this.said = this.said === undefined ? wall : Math.max(this.said, wall)
+    if (Number.isFinite(wall)) {
+      this.said = this.said === undefined ? wall : Math.max(this.said, wall)
+    }
     const at = this.activeAtRaw(raw)
     this.deadlines.sort((a, b) => (a.target !== b.target ? a.target - b.target : a.ticket - b.ticket))
-    while (this.deadlines.length > 0 && this.deadlines[0]!.target <= this.said) {
+    while (this.deadlines.length > 0 && this.said !== undefined && this.deadlines[0]!.target <= this.said) {
       const d = this.deadlines.shift()!
       const projected = at - (this.said - d.target)
+      if (this.uncertainClearMax !== undefined && projected <= this.uncertainClearMax) {
+        onUncoupled(
+          `uncoupled observation boundary for deadline ${JSON.stringify(d.id)}: ` +
+          `projected=${oracleHex(projected)} <= uncertainClearMax=${oracleHex(this.uncertainClearMax)} ` +
+          `(oracle clear=${oracleHex(this.clear)}). Insert an explicit observe() checkpoint after after() when deadlines wait.`,
+        )
+      }
       if (projected <= this.clear) {
         this.waits.push({ kind: 'wait', id: d.id, ticket: this.nextTicket++, due: this.clear })
       } else {
@@ -199,15 +317,28 @@ class NumberOracle implements ProfileOracle {
       }
     }
     this.clear = at
+    this.uncertainClearMax = undefined
+  }
+
+  observeCheckpoint(onUncoupled: UncoupledHook): number {
+    if (this.supportsWall && this.deadlines.length > 0) {
+      this.lookAt(this.nowT, this.currentRaw(), onUncoupled)
+      return this.said!
+    }
+    return this.observeWallAt(this.nowT)
   }
 
   after(id: string, ms: number): void {
-    const due = this.currentActive() + ms
+    const at = this.currentActive()
+    const due = at + ms
     this.waits.push({ kind: 'wait', id, ticket: this.nextTicket++, due })
+    if (this.supportsWall && this.deadlines.length > 0 && !this.isSuspended()) {
+      this.uncertainClearMax = this.uncertainClearMax === undefined ? at : Math.max(this.uncertainClearMax, at)
+    }
   }
 
-  until(id: string, target: number): void {
-    this.lookAt(this.nowT, this.currentRaw())
+  until(id: string, target: number, onUncoupled: UncoupledHook): void {
+    this.lookAt(this.nowT, this.currentRaw(), onUncoupled)
     if (target <= this.said!) {
       this.waits.push({ kind: 'wait', id, ticket: this.nextTicket++, due: this.clear })
     } else {
@@ -215,14 +346,14 @@ class NumberOracle implements ProfileOracle {
     }
   }
 
-  suspend(): void {
+  suspend(onUncoupled: UncoupledHook): void {
     if (this.suspendedRaw !== undefined) return
     const raw = this.elapsedAt(this.nowT)
     this.suspendedRaw = raw
-    if (this.supportsWall && this.deadlines.length > 0) this.lookAt(this.nowT, raw)
+    if (this.supportsWall && this.deadlines.length > 0) this.lookAt(this.nowT, raw, onUncoupled)
   }
 
-  resume(): void {
+  resume(onUncoupled: UncoupledHook): void {
     if (this.suspendedRaw === undefined) return
     const raw = this.elapsedAt(this.nowT)
     if (raw !== this.suspendedRaw) {
@@ -230,7 +361,7 @@ class NumberOracle implements ProfileOracle {
       this.resumeAnchor = raw
     }
     this.suspendedRaw = undefined
-    if (this.supportsWall && this.deadlines.length > 0) this.lookAt(this.nowT, raw)
+    if (this.supportsWall && this.deadlines.length > 0) this.lookAt(this.nowT, raw, onUncoupled)
   }
 
   setWall(wall: number): void {
@@ -266,31 +397,35 @@ class NumberOracle implements ProfileOracle {
     if (c.kind === 'wait') {
       const expectedElapsed = this.elapsedAt(minT)
       const prevRaw = oraclePrevFinite(expectedElapsed)
-      expect(
-        this.activeAtRaw(prevRaw),
+      assertCorpus(
+        'crossing-predecessor',
+        this.activeAtRaw(prevRaw) < c.due,
         ctx(`strict-future duration predecessor ${oracleHex(prevRaw)} must be ineligible (< due ${oracleHex(c.due)})`),
-      ).toBeLessThan(c.due)
-      expect(
-        this.activeAtRaw(expectedElapsed),
+      )
+      assertCorpus(
+        'crossing-predecessor',
+        this.activeAtRaw(expectedElapsed) >= c.due,
         ctx('selected duration crossing must satisfy active >= due'),
-      ).toBeGreaterThanOrEqual(c.due)
+      )
       return
     }
     const prevWall = this.wallAtT(minT - 1n)
     const atWall = this.wallAtT(minT)
-    expect(
-      prevWall,
+    assertCorpus(
+      'crossing-predecessor',
+      prevWall < c.target,
       ctx(`strict-future wall predecessor at minT-1 (${oracleHex(prevWall)}) must be < target ${oracleHex(c.target)}`),
-    ).toBeLessThan(c.target)
-    expect(
-      atWall,
+    )
+    assertCorpus(
+      'crossing-predecessor',
+      atWall >= c.target,
       ctx(`selected wall crossing (${oracleHex(atWall)}) must be >= target ${oracleHex(c.target)}`),
-    ).toBeGreaterThanOrEqual(c.target)
+    )
   }
 
-  pickArbitrationWinnerAt(minT: bigint): NumberWait {
+  pickArbitrationWinnerAt(minT: bigint, onUncoupled: UncoupledHook): NumberWait {
     const raw = this.elapsedAt(minT)
-    if (this.supportsWall && this.deadlines.length > 0) this.lookAt(minT, raw)
+    if (this.supportsWall && this.deadlines.length > 0) this.lookAt(minT, raw, onUncoupled)
     const at = this.activeAtRaw(raw)
     const eligible = this.waits.filter((w) => w.due <= at)
     eligible.sort((a, b) => (a.due !== b.due ? a.due - b.due : a.ticket - b.ticket))
@@ -332,6 +467,8 @@ class ExactOracle implements ProfileOracle {
   resumeAnchorT = 0n
   suspendedT: bigint | undefined = undefined
   clearT = 0n
+  /** Upper bound on the controller's internal `clear` when an uncoupled `after()` ran while deadlines waited. */
+  uncertainClearMaxT: bigint | undefined = undefined
   nextTicket = 0
   readonly waits: ExactWait[] = []
   readonly deadlines: ExactDeadline[] = []
@@ -344,7 +481,8 @@ class ExactOracle implements ProfileOracle {
   hasDeadlines(): boolean { return this.deadlines.length > 0 }
   waitingCount(): number { return this.waits.length + this.deadlines.length }
   elapsedAt(t: bigint): number { return oracleNearestEvenF64(t) }
-  wallAtT(t: bigint): number { return oracleFloorF64(this.wallBaseT + (t - this.wallAnchorT)) }
+  // Exact profile deliberately saturates positive wall overflow to `Number.MAX_VALUE`.
+  wallAtT(t: bigint): number { return oracleFloorF64(this.wallBaseT + (t - this.wallAnchorT), 'saturate-max') }
   activeAtT(t: bigint): bigint { return this.activeBaseT + (t - this.resumeAnchorT) }
   activeAt(t: bigint): number { return oracleNearestEvenF64(this.activeAtT(t)) }
   currentActiveT(): bigint { return this.activeAtT(this.suspendedT ?? this.nowT) }
@@ -352,22 +490,33 @@ class ExactOracle implements ProfileOracle {
 
   effectiveSaidAt(t: bigint): number {
     const w = this.wallAtT(t)
+    if (!Number.isFinite(w)) return this.said ?? w
     return this.said === undefined ? w : Math.max(this.said, w)
   }
 
   observeWallAt(t: bigint): number {
-    this.said = this.effectiveSaidAt(t)
-    this.saidT = oracleExactOf(this.said)
-    return this.said
+    const nextSaid = this.effectiveSaidAt(t)
+    if (Number.isFinite(nextSaid)) {
+      this.said = nextSaid
+      this.saidT = oracleExactOf(nextSaid)
+    }
+    return this.said!
   }
 
-  lookAt(t: bigint, rawT: bigint): void {
+  lookAt(t: bigint, rawT: bigint, onUncoupled: UncoupledHook): void {
     this.observeWallAt(t)
     const at = this.activeAtT(rawT)
     this.deadlines.sort((a, b) => (a.targetT !== b.targetT ? (a.targetT < b.targetT ? -1 : 1) : a.ticket - b.ticket))
-    while (this.deadlines.length > 0 && this.deadlines[0]!.targetT <= this.saidT!) {
+    while (this.deadlines.length > 0 && this.saidT !== undefined && this.deadlines[0]!.targetT <= this.saidT) {
       const d = this.deadlines.shift()!
-      const projected = at - (this.saidT! - d.targetT)
+      const projected = at - (this.saidT - d.targetT)
+      if (this.uncertainClearMaxT !== undefined && projected <= this.uncertainClearMaxT) {
+        onUncoupled(
+          `uncoupled observation boundary for deadline ${JSON.stringify(d.id)}: ` +
+          `projected=${projected} <= uncertainClearMaxT=${this.uncertainClearMaxT} ` +
+          `(oracle clearT=${this.clearT}). Insert an explicit observe() checkpoint after after() when deadlines wait.`,
+        )
+      }
       if (projected <= this.clearT) {
         this.waits.push({ kind: 'wait', id: d.id, ticket: this.nextTicket++, dueT: this.clearT })
       } else {
@@ -375,15 +524,28 @@ class ExactOracle implements ProfileOracle {
       }
     }
     this.clearT = at
+    this.uncertainClearMaxT = undefined
+  }
+
+  observeCheckpoint(onUncoupled: UncoupledHook): number {
+    if (this.deadlines.length > 0) {
+      this.lookAt(this.nowT, this.suspendedT ?? this.nowT, onUncoupled)
+      return this.said!
+    }
+    return this.observeWallAt(this.nowT)
   }
 
   after(id: string, ms: number): void {
-    const dueT = this.currentActiveT() + oracleExactOf(ms)
+    const at = this.currentActiveT()
+    const dueT = at + oracleExactOf(ms)
     this.waits.push({ kind: 'wait', id, ticket: this.nextTicket++, dueT })
+    if (this.deadlines.length > 0 && !this.isSuspended()) {
+      this.uncertainClearMaxT = this.uncertainClearMaxT === undefined ? at : maxBig(this.uncertainClearMaxT, at)
+    }
   }
 
-  until(id: string, target: number): void {
-    this.lookAt(this.nowT, this.suspendedT ?? this.nowT)
+  until(id: string, target: number, onUncoupled: UncoupledHook): void {
+    this.lookAt(this.nowT, this.suspendedT ?? this.nowT, onUncoupled)
     const targetT = oracleExactOf(target)
     if (targetT <= this.saidT!) {
       this.waits.push({ kind: 'wait', id, ticket: this.nextTicket++, dueT: this.clearT })
@@ -392,18 +554,18 @@ class ExactOracle implements ProfileOracle {
     }
   }
 
-  suspend(): void {
+  suspend(onUncoupled: UncoupledHook): void {
     if (this.suspendedT !== undefined) return
     this.suspendedT = this.nowT
-    if (this.deadlines.length > 0) this.lookAt(this.nowT, this.nowT)
+    if (this.deadlines.length > 0) this.lookAt(this.nowT, this.nowT, onUncoupled)
   }
 
-  resume(): void {
+  resume(onUncoupled: UncoupledHook): void {
     if (this.suspendedT === undefined) return
     this.activeBaseT = this.activeAtT(this.suspendedT)
     this.resumeAnchorT = this.nowT
     this.suspendedT = undefined
-    if (this.deadlines.length > 0) this.lookAt(this.nowT, this.nowT)
+    if (this.deadlines.length > 0) this.lookAt(this.nowT, this.nowT, onUncoupled)
   }
 
   setWall(wall: number): void {
@@ -431,30 +593,34 @@ class ExactOracle implements ProfileOracle {
   assertStrictFuturePredecessor(cert: Certificate, minT: bigint, ctx: (detail: string) => string): void {
     const c = cert.candidate as ExactCandidate
     if (c.kind === 'wait') {
-      expect(
+      assertCorpus(
+        'crossing-predecessor',
         this.activeAtT(minT - 1n) < c.dueT,
         ctx('strict-future exact duration predecessor at minT-1 must be < dueT'),
-      ).toBe(true)
-      expect(
+      )
+      assertCorpus(
+        'crossing-predecessor',
         this.activeAtT(minT) >= c.dueT,
         ctx('selected exact duration crossing must satisfy activeAtT(minT) >= dueT'),
-      ).toBe(true)
+      )
       return
     }
     const prevWall = this.wallAtT(minT - 1n)
     const atWall = this.wallAtT(minT)
-    expect(
-      prevWall,
+    assertCorpus(
+      'crossing-predecessor',
+      prevWall < c.target,
       ctx(`strict-future wall predecessor at minT-1 (${oracleHex(prevWall)}) must be < target ${oracleHex(c.target)}`),
-    ).toBeLessThan(c.target)
-    expect(
-      atWall,
+    )
+    assertCorpus(
+      'crossing-predecessor',
+      atWall >= c.target,
       ctx(`selected wall crossing (${oracleHex(atWall)}) must be >= target ${oracleHex(c.target)}`),
-    ).toBeGreaterThanOrEqual(c.target)
+    )
   }
 
-  pickArbitrationWinnerAt(minT: bigint): ExactWait {
-    if (this.deadlines.length > 0) this.lookAt(minT, minT)
+  pickArbitrationWinnerAt(minT: bigint, onUncoupled: UncoupledHook): ExactWait {
+    if (this.deadlines.length > 0) this.lookAt(minT, minT, onUncoupled)
     const at = this.activeAtT(minT)
     const eligible = this.waits.filter((w) => w.dueT <= at)
     eligible.sort((a, b) => (a.dueT !== b.dueT ? (a.dueT < b.dueT ? -1 : 1) : a.ticket - b.ticket))
@@ -472,6 +638,10 @@ class ExactOracle implements ProfileOracle {
 // ─── Unified History Executor & Independent Certificate Verifier ──────────────────────────────────────────────────────
 
 const runOnce = async (harness: CorpusHarness, history: CorpusHistory): Promise<void> => {
+  const shapeError = validateHistoryShape(harness, history)
+  if (shapeError !== undefined) {
+    failCorpus('invalid-history', `[corpus:${history.id} profile=${harness.profile}] ${shapeError}`)
+  }
   const initialWall = history.initialWall ?? 0
   const t = harness.createTestClock({ wall: initialWall })
   const oracle: ProfileOracle = harness.profile === 'exact'
@@ -492,22 +662,33 @@ const runOnce = async (harness: CorpusHarness, history: CorpusHistory): Promise<
     for (let i = 0; i < history.ops.length; i++) {
       const op = history.ops[i]!
       const ctx = (detail: string): string => failContext(history, harness.profile, i, detail)
+      const onUncoupled: UncoupledHook = (detail) => failCorpus('uncoupled-observation', ctx(detail))
       switch (op.kind) {
         case 'after':
           oracle.after(op.id, op.ms)
           t.clock.after(op.ms, () => recordFire(op.id))
           break
         case 'until':
-          if (!harness.supportsWall) throw new Error(ctx('until() requires a deadline-capable harness'))
-          oracle.until(op.id, op.target)
+          oracle.until(op.id, op.target, onUncoupled)
           ;(t as DeadlineTestClock).clock.until(op.target, () => recordFire(op.id))
           break
+        case 'observe': {
+          const expectedWall = oracle.observeCheckpoint(onUncoupled)
+          const actualWall = t.clock.now()
+          assertCorpusEq(
+            'observe-wall',
+            actualWall,
+            expectedWall,
+            ctx(`observe() wall mismatch: expected ${oracleHex(expectedWall)}, got ${oracleHex(actualWall)}`),
+          )
+          break
+        }
         case 'suspend':
-          oracle.suspend()
+          oracle.suspend(onUncoupled)
           t.suspend()
           break
         case 'resume':
-          oracle.resume()
+          oracle.resume(onUncoupled)
           t.resume()
           break
         case 'setWall':
@@ -526,7 +707,7 @@ const runOnce = async (harness: CorpusHarness, history: CorpusHistory): Promise<
               for (const c of certs) if (c.firstT < minT) minT = c.firstT
               if (minT > endT) break
               oracle.nowT = minT
-              const winner = oracle.pickArbitrationWinnerAt(minT)
+              const winner = oracle.pickArbitrationWinnerAt(minT, onUncoupled)
               const wall = oracle.observeWallAt(minT)
               expectedEvents.push({
                 id: winner.id,
@@ -541,21 +722,55 @@ const runOnce = async (harness: CorpusHarness, history: CorpusHistory): Promise<
           await t.advance(op.ms)
 
           const actualEvents = fired.slice(beforeLen)
-          expect(actualEvents.map((e) => e.id), ctx('advance() callback sequence mismatch')).toEqual(expectedEvents.map((e) => e.id))
+          const actualIds = actualEvents.map((e) => e.id).join(',')
+          const expectedIds = expectedEvents.map((e) => e.id).join(',')
+          assertCorpusEq('advance-sequence', actualIds, expectedIds, ctx('advance() callback sequence mismatch'))
           for (let j = 0; j < expectedEvents.length; j++) {
             const act = actualEvents[j]!
             const exp = expectedEvents[j]!
-            expect(act.elapsed, ctx(`advance() callback #${j} (${exp.id}) elapsed mismatch: expected ${oracleHex(exp.elapsed)}, got ${oracleHex(act.elapsed)}`)).toBe(exp.elapsed)
-            expect(act.active, ctx(`advance() callback #${j} (${exp.id}) active mismatch: expected ${oracleHex(exp.active)}, got ${oracleHex(act.active)}`)).toBe(exp.active)
-            expect(act.wall, ctx(`advance() callback #${j} (${exp.id}) wall mismatch: expected ${oracleHex(exp.wall)}, got ${oracleHex(act.wall)}`)).toBe(exp.wall)
+            assertCorpusEq(
+              'advance-callback-elapsed',
+              act.elapsed,
+              exp.elapsed,
+              ctx(`advance() callback #${j} (${exp.id}) elapsed mismatch: expected ${oracleHex(exp.elapsed)}, got ${oracleHex(act.elapsed)}`),
+            )
+            assertCorpusEq(
+              'advance-callback-active',
+              act.active,
+              exp.active,
+              ctx(`advance() callback #${j} (${exp.id}) active mismatch: expected ${oracleHex(exp.active)}, got ${oracleHex(act.active)}`),
+            )
+            assertCorpusEq(
+              'advance-callback-wall',
+              act.wall,
+              exp.wall,
+              ctx(`advance() callback #${j} (${exp.id}) wall mismatch: expected ${oracleHex(exp.wall)}, got ${oracleHex(act.wall)}`),
+            )
           }
-          expect(t.elapsed(), ctx(`post-advance elapsed mismatch (expected ${oracleHex(oracle.elapsedAt(oracle.nowT))}, got ${oracleHex(t.elapsed())})`)).toBe(oracle.elapsedAt(oracle.nowT))
-          expect(t.clock.monotonic(), ctx(`post-advance monotonic mismatch (expected ${oracleHex(oracle.currentActive())}, got ${oracleHex(t.clock.monotonic())})`)).toBe(oracle.currentActive())
+          const expectedPostElapsed = oracle.elapsedAt(oracle.nowT)
+          assertCorpusEq(
+            'post-advance-elapsed',
+            t.elapsed(),
+            expectedPostElapsed,
+            ctx(`post-advance elapsed mismatch (expected ${oracleHex(expectedPostElapsed)}, got ${oracleHex(t.elapsed())})`),
+          )
+          const expectedPostMono = oracle.currentActive()
+          assertCorpusEq(
+            'post-advance-monotonic',
+            t.clock.monotonic(),
+            expectedPostMono,
+            ctx(`post-advance monotonic mismatch (expected ${oracleHex(expectedPostMono)}, got ${oracleHex(t.clock.monotonic())})`),
+          )
           if (!oracle.hasDeadlines()) {
             const expectedWall = oracle.observeWallAt(oracle.nowT)
-            expect(t.clock.now(), ctx(`post-advance wall mismatch (expected ${oracleHex(expectedWall)}, got ${oracleHex(t.clock.now())})`)).toBe(expectedWall)
+            assertCorpusEq(
+              'post-advance-wall',
+              t.clock.now(),
+              expectedWall,
+              ctx(`post-advance wall mismatch (expected ${oracleHex(expectedWall)}, got ${oracleHex(t.clock.now())})`),
+            )
           }
-          expect(t.waiting(), ctx('post-advance waiting() count mismatch')).toBe(oracle.waitingCount())
+          assertCorpusEq('post-advance-waiting', t.waiting(), oracle.waitingCount(), ctx('post-advance waiting() count mismatch'))
           break
         }
         case 'next': {
@@ -566,8 +781,8 @@ const runOnce = async (harness: CorpusHarness, history: CorpusHistory): Promise<
 
           if (certs.length === 0) {
             const stepped = await t.next()
-            expect(stepped, ctx('expected next() to return false with no eligible/pending work')).toBe(false)
-            expect(t.elapsed(), ctx('idle next() must not advance elapsed()')).toBe(beforeElapsed)
+            assertCorpusEq('next-idle-return', stepped, false, ctx('expected next() to return false with no eligible/pending work'))
+            assertCorpusEq('next-idle-elapsed', t.elapsed(), beforeElapsed, ctx('idle next() must not advance elapsed()'))
             break
           }
 
@@ -575,48 +790,84 @@ const runOnce = async (harness: CorpusHarness, history: CorpusHistory): Promise<
           for (const c of certs) if (c.firstT < minT) minT = c.firstT
 
           const stepped = await t.next()
-          expect(stepped, ctx('expected next() to dispatch a pending candidate')).toBe(true)
-          expect(fired.length, ctx('expected exactly one callback during next()')).toBe(beforeLen + 1)
+          assertCorpusEq('next-dispatch-return', stepped, true, ctx('expected next() to dispatch a pending candidate'))
+          assertCorpusEq('next-dispatch-count', fired.length, beforeLen + 1, ctx('expected exactly one callback during next()'))
 
           const ev = fired[beforeLen]!
           const selectedCert = certs.find((c) => c.candidate.id === ev.id)
-          expect(selectedCert, ctx(`fired unknown/non-pending id ${JSON.stringify(ev.id)}`)).toBeDefined()
+          assertCorpus('next-unknown-id', selectedCert !== undefined, ctx(`fired unknown/non-pending id ${JSON.stringify(ev.id)}`))
 
           // Certificate 1 (Minimum crossing): no still-pending candidate may have a strictly earlier eligible coordinate.
-          expect(
+          assertCorpusEq(
+            'crossing-minimum',
             selectedCert!.firstT,
+            minT,
             ctx(`competing-candidate certificate failed: selected ${ev.id} at firstT=${selectedCert!.firstT}, minimum pending firstT=${minT}`),
-          ).toBe(minT)
+          )
 
           const expectedElapsed = oracle.elapsedAt(minT)
           const expectedActive = oracle.activeAt(minT)
-          expect(ev.elapsed, ctx(`elapsed at crossing mismatch: expected ${oracleHex(expectedElapsed)}, got ${oracleHex(ev.elapsed)}`)).toBe(expectedElapsed)
-          expect(ev.active, ctx(`active monotonic at crossing mismatch: expected ${oracleHex(expectedActive)}, got ${oracleHex(ev.active)}`)).toBe(expectedActive)
+          assertCorpusEq(
+            'crossing-elapsed',
+            ev.elapsed,
+            expectedElapsed,
+            ctx(`elapsed at crossing mismatch: expected ${oracleHex(expectedElapsed)}, got ${oracleHex(ev.elapsed)}`),
+          )
+          assertCorpusEq(
+            'crossing-active',
+            ev.active,
+            expectedActive,
+            ctx(`active monotonic at crossing mismatch: expected ${oracleHex(expectedActive)}, got ${oracleHex(ev.active)}`),
+          )
+
+          if (op.expectCrossingKind !== undefined) {
+            assertCorpusEq(
+              'crossing-kind',
+              selectedCert!.crossingKind,
+              op.expectCrossingKind,
+              ctx(`expected crossingKind=${op.expectCrossingKind}, got ${selectedCert!.crossingKind}`),
+            )
+          }
 
           // Certificate 2 (Strict-future vs lower-bound crossing distinction):
           if (selectedCert!.crossingKind === 'strict-future') {
-            expect(minT > beforeNowT, ctx('strict-future crossing must advance strictly past beforeNowT')).toBe(true)
+            assertCorpus('crossing-strict-future-advance', minT > beforeNowT, ctx('strict-future crossing must advance strictly past beforeNowT'))
             oracle.assertStrictFuturePredecessor(selectedCert!, minT, ctx)
           } else {
-            expect(minT, ctx('already-eligible lower bound must stay at beforeNowT')).toBe(beforeNowT)
-            expect(ev.elapsed, ctx('already-eligible lower bound must keep elapsed unchanged')).toBe(beforeElapsed)
+            assertCorpusEq('crossing-lower-bound-t', minT, beforeNowT, ctx('already-eligible lower bound must stay at beforeNowT'))
+            assertCorpusEq('crossing-lower-bound-elapsed', ev.elapsed, beforeElapsed, ctx('already-eligible lower bound must keep elapsed unchanged'))
           }
 
           // Certificate 3 (Separate equal-time arbitration & wall observation):
           oracle.nowT = minT
-          const arbitrationWinner = oracle.pickArbitrationWinnerAt(minT)
+          const arbitrationWinner = oracle.pickArbitrationWinnerAt(minT, onUncoupled)
           const expectedWall = oracle.observeWallAt(minT)
-          expect(ev.wall, ctx(`wall at crossing mismatch: expected ${oracleHex(expectedWall)}, got ${oracleHex(ev.wall)}`)).toBe(expectedWall)
+          assertCorpusEq(
+            'crossing-wall',
+            ev.wall,
+            expectedWall,
+            ctx(`wall at crossing mismatch: expected ${oracleHex(expectedWall)}, got ${oracleHex(ev.wall)}`),
+          )
 
           const tiedCount = certs.filter((c) => c.firstT === minT).length
           if (op.checkTieArbitration || tiedCount > 1) {
-            expect(
+            assertCorpusEq(
+              'arbitration-winner',
               ev.id,
+              arbitrationWinner.id,
               ctx(`equal-time arbitration mismatch among ${tiedCount} candidates tied at minT=${minT}: expected ${arbitrationWinner.id}, got ${ev.id}`),
-            ).toBe(arbitrationWinner.id)
+            )
+          }
+          if (op.expectWinner !== undefined) {
+            assertCorpusEq(
+              'expected-winner',
+              ev.id,
+              op.expectWinner,
+              ctx(`expected winner ${JSON.stringify(op.expectWinner)}, got ${JSON.stringify(ev.id)}`),
+            )
           }
           oracle.removeById(ev.id)
-          expect(t.waiting(), ctx('post-next waiting() count mismatch')).toBe(oracle.waitingCount())
+          assertCorpusEq('post-next-waiting', t.waiting(), oracle.waitingCount(), ctx('post-next waiting() count mismatch'))
           break
         }
       }
@@ -626,29 +877,41 @@ const runOnce = async (harness: CorpusHarness, history: CorpusHistory): Promise<
   }
 }
 
-const reproducesFailure = async (harness: CorpusHarness, history: CorpusHistory): Promise<boolean> => {
+const reproducesCategory = async (
+  harness: CorpusHarness,
+  history: CorpusHistory,
+  category: CorpusFailureCategory,
+): Promise<boolean> => {
+  if (validateHistoryShape(harness, history) !== undefined) return false
   try {
     await runOnce(harness, history)
     return false
-  } catch {
-    return true
+  } catch (error) {
+    return error instanceof CorpusFailureError && error.category === category
   }
 }
 
-/** Shrinks a failing history via prefix truncation and greedy op-pruning so failures report a replayable minimized trace. */
-const minimizeFailingHistory = async (harness: CorpusHarness, history: CorpusHistory): Promise<CorpusHistory> => {
+/**
+ * Greedily reduces a failing history via prefix truncation and op-pruning while preserving both valid history shape
+ * and the exact `CorpusFailureCategory`. Produces a reduced failing trace (not guaranteed globally minimal).
+ */
+const reduceFailingHistory = async (
+  harness: CorpusHarness,
+  history: CorpusHistory,
+  category: CorpusFailureCategory,
+): Promise<CorpusHistory> => {
   let ops = [...history.ops]
   let lo = 1
   let hi = ops.length
   while (lo < hi) {
     const mid = (lo + hi) >> 1
-    if (await reproducesFailure(harness, { ...history, ops: ops.slice(0, mid) })) hi = mid
+    if (await reproducesCategory(harness, { ...history, ops: ops.slice(0, mid) }, category)) hi = mid
     else lo = mid + 1
   }
   ops = ops.slice(0, lo)
   for (let i = ops.length - 2; i >= 0; i--) {
     const candidate = [...ops.slice(0, i), ...ops.slice(i + 1)]
-    if (await reproducesFailure(harness, { ...history, ops: candidate })) {
+    if (await reproducesCategory(harness, { ...history, ops: candidate }, category)) {
       ops = candidate
     }
   }
@@ -659,11 +922,14 @@ export const runCertifiedHistory = async (harness: CorpusHarness, history: Corpu
   try {
     await runOnce(harness, history)
   } catch (error) {
-    const minimized = await minimizeFailingHistory(harness, history)
-    const message = error instanceof Error ? error.message : String(error)
-    throw new Error(
-      `${message}\nMinimized replayable trace (${minimized.ops.length}/${history.ops.length} ops):\n${formatTrace(minimized, minimized.ops.length - 1)}`,
-    )
+    if (error instanceof CorpusFailureError) {
+      const reduced = await reduceFailingHistory(harness, history, error.category)
+      throw new CorpusFailureError(
+        error.category,
+        `${error.message}\nReduced replayable trace (${reduced.ops.length}/${history.ops.length} ops, category=${error.category}):\n${formatTrace(reduced, reduced.ops.length - 1)}`,
+      )
+    }
+    throw error
   }
 }
 
@@ -709,11 +975,13 @@ const generateSeededDurationHistory = (seed: number): CorpusHistory => {
 
 const generateSeededCompetingHistory = (seed: number): CorpusHistory => {
   const rng = mulberry32(seed)
-  const starts = [0.1, 1, 2 ** 53]
+  // Exact dyadic starts ensure `initialWall = wallStart - start` aligns wall time to `wallStart` bit-for-bit after
+  // `advance(start)`, avoiding any backward `setWall()` reset that would be masked by `now()`'s high-water mark.
+  const starts = [0.25, 1, 2 ** 53]
   const deltas = [0.1, 0.2, 0.35, 0.5, 0.7, 1, 2]
   const start = pick(rng, starts)
   const wallStart = 1_000
-  const ops: CorpusOp[] = [{ kind: 'advance', ms: start }, { kind: 'setWall', wall: wallStart }]
+  const ops: CorpusOp[] = [{ kind: 'advance', ms: start }]
 
   let curWallApprox = wallStart
   let id = 0
@@ -736,7 +1004,7 @@ const generateSeededCompetingHistory = (seed: number): CorpusHistory => {
     ops.push({ kind: 'advance', ms: cont })
     curWallApprox += Math.max(dWait, dWall) + cont
   }
-  return { id: `seeded-competing-${seed}`, regime: 'mixed-seeded', seed, initialWall: wallStart, ops }
+  return { id: `seeded-competing-${seed}`, regime: 'mixed-seeded', seed, initialWall: wallStart - start, ops }
 }
 
 // ─── Curated Compact Deterministic Corpus ─────────────────────────────────────────────────────────────────────────────
@@ -899,20 +1167,53 @@ export const COMPETING_WALL_DURATION_CORPUS: readonly CorpusHistory[] = [
   {
     id: 'competing-coarse-origin-wall-vs-duration',
     regime: 'coarse-origin',
+    // Aligned so `wall` reaches `1_000` exactly when monotonic time reaches `2^53`, keeping `until(1_001.5)` strictly
+    // in the future (+1.5 ms inside the 2 ms ULP of 2^53) competing against `after(2)`.
+    initialWall: 1_000 - 2 ** 53,
+    ops: [
+      { kind: 'advance', ms: 2 ** 53 },
+      { kind: 'after', id: 'wCoarse', ms: 2 },
+      { kind: 'until', id: 'dHalf', target: 1_001.5 },
+      { kind: 'until', id: 'dPast', target: 999.5 },
+      { kind: 'next', expectCrossingKind: 'already-eligible', expectWinner: 'dPast' },
+      { kind: 'next', expectCrossingKind: 'strict-future', expectWinner: 'dHalf' },
+      { kind: 'suspend' },
+      { kind: 'advance', ms: 4 },
+      { kind: 'resume' },
+      { kind: 'next', expectCrossingKind: 'strict-future', expectWinner: 'wCoarse' },
+      { kind: 'advance', ms: 2 },
+    ],
+  },
+  {
+    id: 'competing-backward-wall-retained-eligibility',
+    regime: 'coarse-origin',
+    // Advancing by `2^53` latches high-water `said = 2^53 + 1_000`; a subsequent backward `setWall(1_000)` cannot lower
+    // `said`, so `until(1_001.5)` is already eligible at `2^53` before `after(2)`.
     initialWall: 1_000,
     ops: [
       { kind: 'advance', ms: 2 ** 53 },
       { kind: 'setWall', wall: 1_000 },
       { kind: 'after', id: 'wCoarse', ms: 2 },
-      { kind: 'until', id: 'dHalf', target: 1_001.5 },
-      { kind: 'until', id: 'dPast', target: 999.5 },
-      { kind: 'next' },
-      { kind: 'next' },
-      { kind: 'suspend' },
-      { kind: 'advance', ms: 4 },
-      { kind: 'resume' },
-      { kind: 'next' },
+      { kind: 'until', id: 'dRetained', target: 1_001.5 },
+      { kind: 'next', expectCrossingKind: 'already-eligible', expectWinner: 'dRetained' },
+      { kind: 'next', expectCrossingKind: 'strict-future', expectWinner: 'wCoarse' },
       { kind: 'advance', ms: 2 },
+    ],
+  },
+  {
+    id: 'competing-explicit-observe-clamped-arbitration',
+    regime: 'ordinary-fractional',
+    // Explicit `observe()` couples the observation boundary (`clear = 10`) after `after(0)` so `setWall(1_000)` clamps
+    // `D` to `due = 10` with a fresh ticket behind `W` on both controller and oracle.
+    initialWall: 0,
+    ops: [
+      { kind: 'until', id: 'D', target: 100 },
+      { kind: 'advance', ms: 10 },
+      { kind: 'after', id: 'W', ms: 0 },
+      { kind: 'observe' },
+      { kind: 'setWall', wall: 1_000 },
+      { kind: 'next', checkTieArbitration: true, expectCrossingKind: 'already-eligible', expectWinner: 'W' },
+      { kind: 'next', checkTieArbitration: true, expectCrossingKind: 'already-eligible', expectWinner: 'D' },
     ],
   },
   {
@@ -972,11 +1273,52 @@ export const defineNumericalCorpus = (harness: CorpusHarness): void => {
           await runCertifiedHistory(harness, history)
         }
       })
+
+      it('rejects uncoupled clamped-deadline arbitration explicitly instead of comparing under mismatched observation histories', async () => {
+        const uncoupled: CorpusHistory = {
+          id: 'uncoupled-after-then-setwall-witness',
+          regime: 'ordinary-fractional',
+          initialWall: 0,
+          ops: [
+            { kind: 'until', id: 'D', target: 100 },
+            { kind: 'advance', ms: 10 },
+            { kind: 'after', id: 'W', ms: 0 },
+            { kind: 'setWall', wall: 1_000 },
+            { kind: 'next', checkTieArbitration: true },
+          ],
+        }
+        let caught: unknown
+        try {
+          await runOnce(harness, uncoupled)
+        } catch (error) {
+          caught = error
+        }
+        expect(caught).toBeInstanceOf(CorpusFailureError)
+        expect((caught as CorpusFailureError).category).toBe('uncoupled-observation')
+        expect((caught as CorpusFailureError).message).toContain('observe()')
+      })
     }
 
-    it('records bit-exact hex inputs, seed, and a replayable minimized trace when a driver violates a next() crossing certificate', async () => {
+    if (harness.profile === 'exact') {
+      it('certifies exact-profile positive wall overflow saturation at Number.MAX_VALUE', async () => {
+        const saturationHistory: CorpusHistory = {
+          id: 'exact-wall-positive-overflow-saturation',
+          regime: 'very-large-finite',
+          initialWall: Number.MAX_VALUE,
+          ops: [
+            { kind: 'advance', ms: Number.MAX_VALUE },
+            { kind: 'observe' },
+            { kind: 'until', id: 'dMax', target: Number.MAX_VALUE },
+            { kind: 'next', expectCrossingKind: 'already-eligible', expectWinner: 'dMax' },
+          ],
+        }
+        await runCertifiedHistory(harness, saturationHistory)
+      })
+    }
+
+    it('records bit-exact hex inputs, seed, failure category, and a category-preserving reduced trace on crossing violation', async () => {
       // Fault-injected proxy biasing elapsed() ONLY during `next()` dispatch so preceding ops succeed and the failure
-      // specifically exercises the crossing certificate + multi-op greedy trace minimizer.
+      // specifically exercises the crossing certificate + category-preserving greedy trace reducer.
       const faultyHarness: CorpusHarness = {
         ...harness,
         createTestClock: (options) => {
@@ -1007,22 +1349,140 @@ export const defineNumericalCorpus = (harness: CorpusHarness): void => {
         },
       }
       const seeded = generateSeededDurationHistory(101)
-      let caught: Error | undefined
+      let caught: unknown
       try {
         await runCertifiedHistory(faultyHarness, seeded)
       } catch (error) {
-        caught = error instanceof Error ? error : new Error(String(error))
+        caught = error
       }
-      expect(caught).toBeDefined()
-      expect(caught!.message).toContain('elapsed at crossing mismatch')
-      expect(caught!.message).toContain('seed=101')
-      expect(caught!.message).toMatch(/0x[0-9a-f]{16}/)
-      const match = caught!.message.match(/Minimized replayable trace \((\d+)\/(\d+) ops\):/)
+      expect(caught).toBeInstanceOf(CorpusFailureError)
+      const err = caught as CorpusFailureError
+      expect(err.category).toBe('crossing-elapsed')
+      expect(err.message).toContain('[category:crossing-elapsed]')
+      expect(err.message).toContain('elapsed at crossing mismatch')
+      expect(err.message).toContain('seed=101')
+      expect(err.message).toMatch(/0x[0-9a-f]{16}/)
+      const match = err.message.match(/Reduced replayable trace \((\d+)\/(\d+) ops, category=crossing-elapsed\):/)
       expect(match).not.toBeNull()
-      const minLen = Number(match![1])
+      const reducedLen = Number(match![1])
       const origLen = Number(match![2])
-      expect(minLen).toBeGreaterThanOrEqual(2)
-      expect(minLen).toBeLessThan(origLen)
+      expect(reducedLen).toBeGreaterThanOrEqual(2)
+      expect(reducedLen).toBeLessThan(origLen)
+    })
+  })
+}
+
+export interface CoupledControllerSources {
+  readonly monotonic: () => number
+  readonly wall: () => number
+  readonly timer: (ms: number, run: () => void) => () => void
+  readonly turn: (run: () => void) => void
+}
+
+export interface CoupledControllerLike {
+  readonly clock: {
+    readonly monotonic: () => number
+    readonly now: () => number
+    readonly after: (ms: number, run: () => void) => () => void
+    readonly until: (time: number, run: () => void) => () => void
+  }
+  readonly close: () => void
+}
+
+/**
+ * Certifies the reviewer's `until(100) / advance(10) / after(0) / setWall(1_000) / next()` arbitration witness directly
+ * against `ClockController` by recording the controller's actual `(raw, wall)` observation events via `ClockSources.wall`
+ * and replaying those exact observation boundaries into the independent rational oracle (without duplicating internal
+ * timer-plan logic such as `covered()`).
+ */
+export const defineCoupledObservationTests = (
+  name: string,
+  profile: CorpusProfile,
+  createController: (sources: CoupledControllerSources) => CoupledControllerLike,
+): void => {
+  describe(`${name} — coupled observation-trace arbitration witness`, () => {
+    it('matches the independent oracle on until(100) / advance(10) / after(0) / setWall(1000) / next() when observations are coupled', () => {
+      let rawMono = 0
+      let rawWall = 0
+      const turns: Array<() => void> = []
+      const observedWalls: Array<{ readonly rawMono: number; readonly rawWall: number }> = []
+      const seen: string[] = []
+
+      const oracle = profile === 'exact' ? new ExactOracle(0) : new NumberOracle(0, true)
+      const onUncoupled: UncoupledHook = (detail) => failCorpus('uncoupled-observation', detail)
+
+      const controller = createController({
+        monotonic: () => rawMono,
+        wall: () => {
+          observedWalls.push({ rawMono, rawWall })
+          // Couple the independent oracle to the exact observation event performed by the controller.
+          if (oracle instanceof ExactOracle) {
+            const t = oracleExactOf(rawMono)
+            oracle.nowT = t
+            oracle.setWall(rawWall)
+            oracle.lookAt(t, t, onUncoupled)
+          } else {
+            const t = oracleExactOf(rawMono)
+            oracle.nowT = t
+            oracle.setWall(rawWall)
+            oracle.lookAt(t, rawMono, onUncoupled)
+          }
+          return rawWall
+        },
+        timer: () => () => {},
+        turn: (run) => { turns.push(run) },
+      })
+
+      try {
+        // 1. Register until(100): controller observes wall=0 at rawMono=0 (clear=0).
+        const dTicketBefore = oracle.nextTicket
+        controller.clock.until(100, () => { seen.push('D') })
+        oracle.deadlines.push({
+          kind: 'deadline',
+          id: 'D',
+          ticket: dTicketBefore,
+          target: 100,
+          targetT: oracleExactOf(100),
+        })
+        oracle.nextTicket++
+
+        // 2. Advance raw monotonic and wall by 10.
+        rawMono = 10
+        rawWall = 10
+
+        // 3. Register after(0): enqueue W (matching controller's enqueue-before-arm order), then controller's arm()
+        //    observes wall=10 at rawMono=10, advancing clear to 10 in both the controller and the coupled oracle!
+        const obsBeforeAfter = observedWalls.length
+        if (oracle instanceof ExactOracle) {
+          oracle.waits.push({ kind: 'wait', id: 'W', ticket: oracle.nextTicket++, dueT: oracleExactOf(10) })
+        } else {
+          oracle.waits.push({ kind: 'wait', id: 'W', ticket: oracle.nextTicket++, due: 10 })
+        }
+        controller.clock.after(0, () => { seen.push('W') })
+        // Confirm the controller actually performed the wall observation during after(0) reconciliation.
+        expect(observedWalls.length).toBeGreaterThan(obsBeforeAfter)
+        expect(observedWalls[observedWalls.length - 1]).toEqual({ rawMono: 10, rawWall: 10 })
+
+        // 4. Jump wall to 1000 and run the first turn: both controller and coupled oracle select 'W' first, then 'D'.
+        rawWall = 1_000
+        expect(turns.length).toBe(1)
+        turns.shift()!()
+        const firstWinner = oracle.pickArbitrationWinnerAt(oracleExactOf(10), onUncoupled)
+        expect(firstWinner.id).toBe('W')
+        expect(seen).toEqual(['W'])
+        expect(controller.clock.monotonic()).toBe(10)
+        expect(controller.clock.now()).toBe(1_000)
+        oracle.removeById('W')
+
+        // 5. Next turn runs the clamped deadline 'D'.
+        expect(turns.length).toBe(1)
+        turns.shift()!()
+        const secondWinner = oracle.pickArbitrationWinnerAt(oracleExactOf(10), onUncoupled)
+        expect(secondWinner.id).toBe('D')
+        expect(seen).toEqual(['W', 'D'])
+      } finally {
+        controller.close()
+      }
     })
   })
 }
