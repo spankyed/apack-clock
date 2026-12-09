@@ -29,16 +29,18 @@ require a contract connecting three decisions:
 3.  **Progression:** which source state and observation the virtual
     environment presents next.
 
-These decisions depend on an observation protocol: which operations
+Resource ownership cuts across all three decisions. Cancellation,
+suspension, closure, and reentrant source calls must keep scheduled work
+and its delivery resources consistent with the clock’s lifecycle.
+
+These decisions also depend on an observation protocol: which operations
 consult a source, which may defer consultation, and what a sample makes
 persistent. Equal source trajectories need not produce equal admission
-histories when these protocols differ. Resource ownership cuts across
-all three decisions. Cancellation, suspension, closure, and reentrant
-source calls must keep scheduled work and its delivery resources
-consistent with the clock’s lifecycle. We use *virtual clock* in the
-testing-library sense of a controllable time service. Simulation
-research also distinguishes simulated, logical, and virtual event times;
-those terms carry meanings beyond this use
+histories when these protocols differ.
+
+We use *virtual clock* in the testing-library sense of a controllable
+time service. Simulation research also distinguishes simulated, logical,
+and virtual event times; those terms carry meanings beyond this use
 \[[1](#ref-goldsteintaxonomy2017)\].
 
 apack-clock exposes these choices through a small JavaScript interface.
@@ -236,9 +238,9 @@ connects an implementation’s behavior to an abstract specification
 
 ## 3.1 Sources, observations, and owners
 
-The service reads raw monotonic time $r$ and raw wall time $w$ through
-separate source calls. The calls are ordered; the samples need not be
-physically simultaneous. An ordinary monotonic source must return
+The service reads raw monotonic time $`r`$ and raw wall time $`w`$
+through separate source calls. The calls are ordered; the samples need
+not be physically simultaneous. An ordinary monotonic source must return
 finite, nondecreasing binary64 milliseconds, with finite differences
 between observed values. Negative origins are permitted. The wall source
 may jump or become non-finite. Timer delivery is deferred and may be
@@ -276,12 +278,12 @@ allows already-queued native reactions to settle between callbacks; this
 limited barrier cannot resolve an external Promise or bring an infinite
 microtask chain to rest.
 
-The observed wall value $S$ retains the greatest finite wall value seen.
-A wall observation fails until the first finite reading; afterward,
-backward or non-finite readings do not reduce $S$. This high-water
-policy makes observed deadline eligibility stable, but also preserves
-forward errors. If an erroneous reading advances $S$ by a day,
-correcting the source can leave `now()` on a day-long plateau.
+The observed wall value $`S`$ retains the greatest finite wall value
+seen. A wall observation fails until the first finite reading;
+afterward, backward or non-finite readings do not reduce $`S`$. This
+high-water policy makes observed deadline eligibility stable, but also
+preserves forward errors. If an erroneous reading advances $`S`$ by a
+day, correcting the source can leave `now()` on a day-long plateau.
 Applications that need corrected civil time must account for this
 policy. A wall deadline here denotes an absolute millisecond target;
 recurring calendar rules and time zones lie outside the interface.
@@ -290,23 +292,26 @@ recurring calendar rules and time zones lie outside the interface.
 
 Use a state
 
-$$\Sigma=(\pi,B,R,s,S,C,U,Q,j,L,H).$$
+``` math
+\Sigma=(\pi,B,R,s,S,C,U,Q,j,L,H).
+```
 
-The profile $\pi$ fixes the numerical, observation, and admission rules.
-The anchors $B,R$ define active time, and $s$ records whether and where
-it is suspended. The observed wall value is $S$, and $C$ is the previous
-observation boundary. Unresolved wall deadlines belong to $U$; admitted
-entries belong to $Q$; and $j$ supplies scheduling tickets. Finally, $L$
-records lifecycle and sleep settlement, while $H$ records timer and turn
-ownership. A virtual driver adds an exact progression coordinate $T$, a
-wall anchor, an operation endpoint, and a stepping guard. These
-components describe the model without prescribing an object layout.
+The profile $`\pi`$ fixes the numerical, observation, and admission
+rules. The anchors $`B,R`$ define active time, and $`s`$ records whether
+and where it is suspended. The observed wall value is $`S`$, and $`C`$
+is the previous observation boundary. Unresolved wall deadlines belong
+to $`U`$; admitted entries belong to $`Q`$; and $`j`$ supplies
+scheduling tickets. Finally, $`L`$ records lifecycle and sleep
+settlement, while $`H`$ records timer and turn ownership. A virtual
+driver adds an exact progression coordinate $`T`$, a wall anchor, an
+operation endpoint, and a stepping guard. These components describe the
+model without prescribing an object layout.
 
 Each entry has an identifier, callback, status, and priority. An
-admitted entry’s key is $(q,j)$, where $q$ is its effective due value in
-the profile’s active-time domain. Unresolved deadlines retain a wall
-target and registration ticket. These priorities can be implemented with
-a sorted set, a tree, or heaps.
+admitted entry’s key is $`(q,j)`$, where $`q`$ is its effective due
+value in the profile’s active-time domain. Unresolved deadlines retain a
+wall target and registration ticket. These priorities can be implemented
+with a sorted set, a tree, or heaps.
 
 The principal transitions are:
 
@@ -314,9 +319,9 @@ The principal transitions are:
   selected arithmetic, and admit the entry.
 - **Register wall deadline:** validate the target and observe wall time,
   promoting existing reached targets. Admit the new entry if its target
-  is at or below $S$; otherwise retain it in $U$.
-- **Observe wall:** update $S$, promote reached targets, assign
-  priority, and update $C$.
+  is at or below $`S`$; otherwise retain it in $`U`$.
+- **Observe wall:** update $`S`$, promote reached targets, assign
+  priority, and update $`C`$.
 - **Service turn:** if open and active, select the least eligible
   admitted entry and remove it before invoking its callback. Dispatch at
   most one callback per turn and reconcile afterward.
@@ -349,11 +354,11 @@ samples. Thus the contract does not impose a global count of exactly one
 read. Resuming an already-running controller remains a no-op
 \[[3](#ref-apackcontract)\].
 
-**Definition (contract-relative conformance).** For a profile $\pi$ and
-admitted environment $E$, specify which source and program events the
-monitor observes. Trace safety requires every finite observed execution
-prefix to be permitted by the profile specification under $E$.
-Conformance also requires the profile’s conditional progress
+**Definition (contract-relative conformance).** For a profile $`\pi`$
+and admitted environment $`E`$, specify which source and program events
+the monitor observes. Trace safety requires every finite observed
+execution prefix to be permitted by the profile specification under
+$`E`$. Conformance also requires the profile’s conditional progress
 obligations: finite-prefix inclusion alone would allow an implementation
 to stop producing events prematurely. Progress depends on continued
 servicing, source delivery, terminating callbacks and asynchronous work,
@@ -371,12 +376,12 @@ remains beyond the results established here.
 
 ## 4.1 Historical order from incomplete information
 
-Let $r(t)=t$, with no suspension, and suppose the service observes only
-$(r,w)=(0,0)$ and $(100,200)$. Let wall history A be $w(t)=t$ before
-$t=25$ and $w(t)=t+100$ afterward. Let history B have the same jump at
-$t=75$. Both histories are nondecreasing and produce the same sampled
-endpoints. A wall target of 125 is crossed at 25 in A and 75 in B; an
-active-duration threshold of 50 lies between these times.
+Let $`r(t)=t`$, with no suspension, and suppose the service observes
+only $`(r,w)=(0,0)`$ and $`(100,200)`$. Let wall history A be $`w(t)=t`$
+before $`t=25`$ and $`w(t)=t+100`$ afterward. Let history B have the
+same jump at $`t=75`$. Both histories are nondecreasing and produce the
+same sampled endpoints. A wall target of 125 is crossed at 25 in A and
+75 in B; an active-duration threshold of 50 lies between these times.
 
 ![Two constructed histories produce identical observed endpoints but reverse the historical order of a wall crossing and a duration threshold. Interior paths are not observed by the scheduler.](assets/indistinguishable-histories.png)
 
@@ -392,7 +397,7 @@ therefore identical in both, although the correct historical orders
 differ. A randomized answer cannot guarantee correctness in both because
 its input-conditioned output distribution is identical. Extra
 observations or restrictions on admissible wall histories can change the
-premise; the two endpoint samples alone cannot. $\square$
+premise; the two endpoint samples alone cannot. $`\square`$
 
 The second sample still establishes that the wall target has been
 reached. A deterministic policy can assign it priority relative to
@@ -410,9 +415,9 @@ changes the raw wall from 0 to 200, resumes, and changes the wall back
 to 0 before allowing the queued turn to run. All quantities are small
 integers; rounding plays no part.
 
-| Resumption rule                                     | Effect of the transient crossing                                         |
-|:----------------------------------------------------|:-------------------------------------------------------------------------|
-| Defer the wall read to the queued turn              | That turn reads 0; the wall deadline remains unresolved.                 |
+| Resumption rule | Effect of the transient crossing |
+|:---|:---|
+| Defer the wall read to the queued turn | That turn reads 0; the wall deadline remains unresolved. |
 | Observe and admit reached targets during resumption | Resumption reads 200; retained eligibility survives the correction to 0. |
 
 Neither rule dispatches the callback inside `resume()`. The difference
@@ -449,72 +454,77 @@ not the universal superiority of immediate observation.
 
 ## 5.1 Representation and arithmetic
 
-Let $u=2^{-1074}$ milliseconds. Every finite binary64 input $x$ has an
-exact integer embedding $E(x)=x/u$, identifying the two zero signs for
-arithmetic. Let $\operatorname{RN}$ round a real value to binary64,
-nearest with ties to even, and let $\operatorname{RD}$ round downward
-with an explicitly stated overflow policy. For exact coordinates define
-$P_N(T)=\operatorname{RN}(uT)$ and $P_D(T)=\operatorname{RD}(uT)$. Exact
-embedding preserves the supplied binary64 input; it does not recover an
-intended decimal rational
+Let $`u=2^{-1074}`$ milliseconds. Every finite binary64 input $`x`$ has
+an exact integer embedding $`E(x)=x/u`$, identifying the two zero signs
+for arithmetic. Let $`\operatorname{RN}`$ round a real value to
+binary64, nearest with ties to even, and let $`\operatorname{RD}`$ round
+downward with an explicitly stated overflow policy. For exact
+coordinates define $`P_N(T)=\operatorname{RN}(uT)`$ and
+$`P_D(T)=\operatorname{RD}(uT)`$. Exact embedding preserves the supplied
+binary64 input; it does not recover an intended decimal rational
 \[[33](#ref-ecma2026numbers)–[35](#ref-goldberg1991)\].
 
 At fixed anchors, the Number active-time map is
 
-$$M(r)=\min\{\operatorname{RN}(B+\operatorname{RN}(r-R)),r\}.$$
+``` math
+M(r)=\min\{\operatorname{RN}(B+\operatorname{RN}(r-R)),r\}.
+```
 
 Every operation rounds separately; algebraic reassociation is not valid.
-Let $\hat r$ and $\hat T$ be the current source coordinates while
+Let $`\hat r`$ and $`\hat T`$ be the current source coordinates while
 running and the recorded suspension samples while paused. The Number
-active reading is $M(\hat r)$. With anchors in exact units and the
+active reading is $`M(\hat r)`$. With anchors in exact units and the
 current suspension state, the exact profile has
 
-$$A(T)=B+\hat T-R.$$
+``` math
+A(T)=B+\hat T-R.
+```
 
-Its public `monotonic()` is $P_N(A)$, while duration construction and
-eligibility use $A$ itself. `elapsed()` observes total virtual time,
+Its public `monotonic()` is $`P_N(A)`$, while duration construction and
+eligibility use $`A`$ itself. `elapsed()` observes total virtual time,
 including suspended spans; it is not the active-time reading after a
-pause. Thus $T$ may advance while $\hat T$ and active time remain fixed.
+pause. Thus $`T`$ may advance while $`\hat T`$ and active time remain
+fixed.
 
-| Property                       | Default Number             | Deadline Number            | Exact profile              |
-|:-------------------------------|:---------------------------|:---------------------------|:---------------------------|
-| Consumer scheduling            | Durations                  | Durations and wall targets | Durations and wall targets |
-| Duration due value             | $M(\hat r)\oplus\max(0,d)$ | Same Number expression     | $A+E(\max(0,d))$           |
-| Duration eligibility authority | Number $M(\hat r)$         | Number $M(\hat r)$         | Exact $A$                  |
-| Public active reading          | $M(\hat r)$                | $M(\hat r)$                | $P_N(A)$                   |
-| Running virtual advance        | Active-target extension    | Active-target extension    | Exact increment            |
-| Virtual raw source             | Downward Number projection | Downward Number projection | Exact source adapter       |
-| Scheduler heaps                | One indexed heap           | Two indexed heaps          | Two indexed heaps          |
+| Property | Default Number | Deadline Number | Exact profile |
+|:---|:---|:---|:---|
+| Consumer scheduling | Durations | Durations and wall targets | Durations and wall targets |
+| Duration due value | $`M(\hat r)\oplus\max(0,d)`$ | Same Number expression | $`A+E(\max(0,d))`$ |
+| Duration eligibility authority | Number $`M(\hat r)`$ | Number $`M(\hat r)`$ | Exact $`A`$ |
+| Public active reading | $`M(\hat r)`$ | $`M(\hat r)`$ | $`P_N(A)`$ |
+| Running virtual advance | Active-target extension | Active-target extension | Exact increment |
+| Virtual raw source | Downward Number projection | Downward Number projection | Exact source adapter |
+| Scheduler heaps | One indexed heap | Two indexed heaps | Two indexed heaps |
 
-Here $\oplus$ denotes ordinary rounded Number addition. Public duration
-and deadline arguments remain Numbers in all profiles. The exact profile
-therefore changes arithmetic after input conversion, not the caller’s
-evaluation of an expression such as `0.1 + 0.2`
+Here $`\oplus`$ denotes ordinary rounded Number addition. Public
+duration and deadline arguments remain Numbers in all profiles. The
+exact profile therefore changes arithmetic after input conversion, not
+the caller’s evaluation of an expression such as `0.1 + 0.2`
 \[[3](#ref-apackcontract)\].
 
 ## 5.2 An incompatible combination of promises
 
-Consider a proposed driver with an exact persistent coordinate $T$,
-exact advancement $T'=T+E(d)$, and public observation $P_D(T)$ or
-$P_N(T)$. Suppose production duration deadlines are still constructed by
-rounded addition of that public observation and $d$.
+Consider a proposed driver with an exact persistent coordinate $`T`$,
+exact advancement $`T'=T+E(d)`$, and public observation $`P_D(T)`$ or
+$`P_N(T)`$. Suppose production duration deadlines are still constructed
+by rounded addition of that public observation and $`d`$.
 
 **Proposition 2 (two rounded-observation counterexamples).** Neither of
 these two proposed projection choices supports a universal promise that
 every accepted, uninterrupted `after(d); advance(d)` pair is eligible by
 the endpoint.
 
-*Proof by witnesses.* For downward observation, begin at $T=E(1)$ and
-let $d=0.1$. The stored Number due value is `1.1`; the downward
+*Proof by witnesses.* For downward observation, begin at $`T=E(1)`$ and
+let $`d=0.1`$. The stored Number due value is `1.1`; the downward
 projection of the exact new coordinate is `1.0999999999999999`.
 Eligibility fails.
 
-For nearest-even observation, first reach $T=E(0.1)+E(0.2)$. Its public
-observation is `0.30000000000000004`. Register $d=0.3$. The rounded due
-value is `0.6000000000000001`, whereas $P_N(T+E(0.3))$ is `0.6`.
-Eligibility again fails. Both are accepted finite values; independent
-rational calculations reproduce them. A single counterexample refutes
-each universal promise. $\square$
+For nearest-even observation, first reach $`T=E(0.1)+E(0.2)`$. Its
+public observation is `0.30000000000000004`. Register $`d=0.3`$. The
+rounded due value is `0.6000000000000001`, whereas $`P_N(T+E(0.3))`$ is
+`0.6`. Eligibility again fails. Both are accepted finite values;
+independent rational calculations reproduce them. A single
+counterexample refutes each universal promise. $`\square`$
 
 The impossibility concerns this combination of deadline construction,
 exact advancement, and projection. The Number and exact designs below
@@ -522,55 +532,60 @@ resolve the conflict by changing different premises.
 
 ## 5.3 Number advancement: preserve the rounded duration target
 
-Let $T$ be the current exact driver coordinate, $r=P_D(T)$, and
-$q=M(r)\oplus d$. Define $X(q)$ as the least admitted exact coordinate
-at or after $T$ whose projected raw reading makes $M$ reach $q$. While
-running, the Number drivers freeze
+Let $`T`$ be the current exact driver coordinate, $`r=P_D(T)`$, and
+$`q=M(r)\oplus d`$. Define $`X(q)`$ as the least admitted exact
+coordinate at or after $`T`$ whose projected raw reading makes $`M`$
+reach $`q`$. While running, the Number drivers freeze
 
-$$T'=\max\{T+E(d),X(q)\}.$$
+``` math
+T'=\max\{T+E(d),X(q)\}.
+```
 
-While suspended, they use $T'=T+E(d)$. Endpoint selection happens before
-dispatch and does not inspect arbitrary pending callbacks to extend the
-step \[[2](#ref-apackclock)\].
+While suspended, they use $`T'=T+E(d)`$. Endpoint selection happens
+before dispatch and does not inspect arbitrary pending callbacks to
+extend the step \[[2](#ref-apackclock)\].
 
-**Proposition 3 (fresh Number-wait completion).** For finite $d\ge0$, if
-$X(q)$ exists in the admitted domain, advancement succeeds, the clock
-remains active, and finite servicing is not interrupted by cancellation,
-closure, callback failure, or unbounded generated work, a freshly
-registered duration $d$ is dispatched by this endpoint.
+**Proposition 3 (fresh Number-wait completion).** For finite $`d\ge0`$,
+if $`X(q)`$ exists in the admitted domain, advancement succeeds, the
+clock remains active, and finite servicing is not interrupted by
+cancellation, closure, callback failure, or unbounded generated work, a
+freshly registered duration $`d`$ is dispatched by this endpoint.
 
-*Proof.* The entry uses the same $q$ as the endpoint rule. Monotonicity
-of the fixed active-time map and $T'\ge X(q)$ establish eligibility.
-First-crossing servicing encounters the due entry no later than the
-endpoint; the servicing assumptions permit dispatch. $\square$
+*Proof.* The entry uses the same $`q`$ as the endpoint rule.
+Monotonicity of the fixed active-time map and $`T'\ge X(q)`$ establish
+eligibility. First-crossing servicing encounters the due entry no later
+than the endpoint; the servicing assumptions permit dispatch.
+$`\square`$
 
 This policy preserves Number deadline construction and supports ordinary
 relative-duration tests. Reaching the rounded target can require more
 than the exact supplied increment, so advancement is not generally
-partition invariant. At raw origin $2^{53}$, advancing by `1.1` can
-require a raw reading of $2^{53}+2$. That extension belongs to the
+partition invariant. At raw origin $`2^{53}`$, advancing by `1.1` can
+require a raw reading of $`2^{53}+2`$. That extension belongs to the
 active-target contract; it would be an overshoot under an
 exact-increment contract.
 
 ## 5.4 Exact advancement: preserve the supplied increment
 
-The exact profile uses $q=A+E(d)$ and freezes $T'=T+E(d)$.
+The exact profile uses $`q=A+E(d)`$ and freezes $`T'=T+E(d)`$.
 
 **Proposition 4 (exact relative completion and endpoint partition).**
-For finite $d\ge0$, under successful admission and advancement, fixed
+For finite $`d\ge0`$, under successful admission and advancement, fixed
 active anchors, and the same servicing qualifications, a fresh duration
 is due at the exact endpoint. Repartitioning increments preserves the
 latent endpoint whenever their embedded integer sums agree.
 
-*Proof.* During an uninterrupted running step, $A(T')=A(T)+E(d)=q$. For
-a sequence of increments, exact integer addition gives
-$T_{\mathrm{final}}=T_0+\sum_i E(d_i)$; equal sums yield equal
-endpoints. $\square$
+*Proof.* During an uninterrupted running step, $`A(T')=A(T)+E(d)=q`$.
+For a sequence of increments, exact integer addition gives
+$`T_{\mathrm{final}}=T_0+\sum_i E(d_i)`$; equal sums yield equal
+endpoints. $`\square`$
 
 The equality premise is essential. For the common decimal-looking
 inputs,
 
-$$u\bigl(E(0.1+0.2)-E(0.1)-E(0.2)\bigr)=2^{-55}\text{ ms}.$$
+``` math
+u\bigl(E(0.1+0.2)-E(0.1)-E(0.2)\bigr)=2^{-55}\text{ ms}.
+```
 
 A pre-rounded expression supplies a different input. In the exact
 profile, `after(0.1 + 0.2)` remains pending after separate advances of
@@ -612,8 +627,8 @@ await t.advance(0.1)
 ```
 
 The absolute argument is the already-rounded Number `1.1`. It lies
-$3/2^{55}$ milliseconds beyond the exact sum represented by
-$E(1)+E(0.1)$. The downward wall projection has therefore not reached
+$`3/2^{55}`$ milliseconds beyond the exact sum represented by
+$`E(1)+E(0.1)`$. The downward wall projection has therefore not reached
 the target. The scheduler receives only the result of the caller’s
 expression; exact arithmetic cannot recover the discarded sum. The
 relative wait supplies the duration itself and completes under each
@@ -637,8 +652,8 @@ at 0.05; deliver a wake at 0.2. The Number active expression evaluates
 accounting over the same supplied samples observes `0.16` and leaves it
 pending.
 
-The exact active value is $92233720368547763/2^{59}$ milliseconds; the
-registered duration is larger by $13/2^{59}$ milliseconds. The
+The exact active value is $`92233720368547763/2^{59}`$ milliseconds; the
+registered duration is larger by $`13/2^{59}`$ milliseconds. The
 controllers receive precisely the same source information and preserve
 different arithmetic. Both outcomes follow from their respective
 deadline-construction and eligibility rules. Source capability and
@@ -652,10 +667,11 @@ monotonic endpoints at the exact embedding of `Number.MAX_VALUE`. Its
 downward wall projection saturates positive overflow to that finite
 maximum. The Number drivers use an explicitly different projection
 extension: exact downward rounding through the finite range, saturation
-between the maximum and $2^{1024}$, then positive infinity at and above
-$2^{1024}$; their advance rejects a non-finite projected monotonic
-endpoint. Once a finite wall high-water value exists, the controller
-ignores subsequent non-finite wall readings \[[3](#ref-apackcontract)\].
+between the maximum and $`2^{1024}`$, then positive infinity at and
+above $`2^{1024}`$; their advance rejects a non-finite projected
+monotonic endpoint. Once a finite wall high-water value exists, the
+controller ignores subsequent non-finite wall readings
+\[[3](#ref-apackcontract)\].
 
 A finite monotonic step can therefore produce a non-finite raw wall
 reading under some anchors. The contract must specify behavior outside
@@ -672,17 +688,19 @@ Cancellation uses the entry’s heap and index to remove it directly.
 There are no cancellation tombstones waiting for their deadlines to
 expire \[[2](#ref-apackclock)\].
 
-At an observation with observed wall value $S$, previous boundary $C$,
-and a reached wall target $w$, the profiles compute arbitration
+At an observation with observed wall value $`S`$, previous boundary
+$`C`$, and a reached wall target $`w`$, the profiles compute arbitration
 projections in their respective domains:
 
-$$p_{\mathrm{Number}}=M(\hat r)\ominus(S\ominus w),\qquad
-p_{\mathrm{exact}}=A-\bigl(E(S)-E(w)\bigr).$$
+``` math
+p_{\mathrm{Number}}=M(\hat r)\ominus(S\ominus w),\qquad
+p_{\mathrm{exact}}=A-\bigl(E(S)-E(w)\bigr).
+```
 
-Each $\ominus$ is rounded Number subtraction; the exact expression uses
-integer units, and $C$ has the corresponding domain. If $p>C$, the entry
-keeps its registration ticket and receives due value $p$. If $p\le C$,
-its due value becomes $C$ and it receives a fresh ticket.
+Each $`\ominus`$ is rounded Number subtraction; the exact expression
+uses integer units, and $`C`$ has the corresponding domain. If $`p>C`$,
+the entry keeps its registration ticket and receives due value $`p`$. If
+$`p\le C`$, its due value becomes $`C`$ and it receives a fresh ticket.
 Boundary-clamped entries are processed in wall-target order, with
 registration order breaking equal target ties. An already-reached target
 is admitted at the current boundary. This is the project’s arbitration
@@ -698,7 +716,7 @@ the immediate placement of `after(0)` while also making a wall
 observation that may promote other deadlines. Equal placement does not
 make the two calls interchangeable in every program.
 
-**Proposition 5 (stable admitted relative order).** Let $Q$ be a fixed
+**Proposition 5 (stable admitted relative order).** Let $`Q`$ be a fixed
 finite set of admitted entries with immutable comparable due values and
 distinct tickets. Without insertion or key mutation, repeated
 minimum-key selection orders the surviving entries identically whether
@@ -707,7 +725,7 @@ or not one other entry is removed before selection begins.
 *Proof.* Lexicographic order on comparable due values and unique tickets
 is a strict total order. Removing an element restricts this order
 without changing either survivor’s key or comparison. Repeated minimum
-selection enumerates that restriction. $\square$
+selection enumerates that restriction. $`\square`$
 
 For this ordering result to hold across program executions, their
 observations and registrations must be coupled, and their callback
@@ -727,7 +745,7 @@ proof.
 
 ## 7.1 Inversion does not establish the first crossing
 
-Let $W=1{,}700{,}000{,}000{,}000$ and $w=W+0.5$. Under nearest-even
+Let $`W=1{,}700{,}000{,}000{,}000`$ and $`w=W+0.5`$. Under nearest-even
 Number addition, `(w - W)` is `0.5`, yet `W + 0.4999 >= w` is true. The
 inverse provides an eligible point, not the first eligible point of the
 rounded forward mapping.
@@ -735,14 +753,16 @@ rounded forward mapping.
 An independent exact-rational search finds the least nonnegative
 binary64 offset satisfying that forward predicate:
 
-$$x=0.4998779296875.$$
+``` math
+x=0.4998779296875.
+```
 
 Its immediate predecessor, `0.49987792968749994`, fails. The ULP near
-$W$ is $2^{-12}$, so the preceding rounding midpoint lies $2^{-13}$
-before the target; ties-to-even selects the target in this case.
-Independent calculation and execution agree on these values. The example
-uses nearest-even wall addition; the virtual drivers use downward wall
-projection.
+$`W`$ is $`2^{-12}`$, so the preceding rounding midpoint lies
+$`2^{-13}`$ before the target; ties-to-even selects the target in this
+case. Independent calculation and execution agree on these values. The
+example uses nearest-even wall addition; the virtual drivers use
+downward wall projection.
 
 First eligible progression matters because another callback can lie
 between the first crossing and an algebraically inverted point. Choosing
@@ -753,36 +773,38 @@ does not establish this stronger progression contract.
 ## 7.2 Boundary certificates and closed-form crossings
 
 For fixed finite Number anchors, rounded addition and subtraction are
-order-preserving on the admitted domain. Therefore $M(r)$ is
-nondecreasing: both its rounded arithmetic branch and $r$ are
-nondecreasing, and so is their minimum. The predicate $M(r)\ge q$ is
+order-preserving on the admitted domain. Therefore $`M(r)`$ is
+nondecreasing: both its rounded arithmetic branch and $`r`$ are
+nondecreasing, and so is their minimum. The predicate $`M(r)\ge q`$ is
 suitable for a lower-bound search.
 
-**Lemma 6 (first eligible Number certificate).** If $r$ satisfies this
-predicate and its immediate predecessor fails, with $r$ above the lower
-bound, then $r$ is the least satisfying representable reading. If the
-lower bound itself satisfies it, that bound is the answer.
+**Lemma 6 (first eligible Number certificate).** If $`r`$ satisfies this
+predicate and its immediate predecessor fails, with $`r`$ above the
+lower bound, then $`r`$ is the least satisfying representable reading.
+If the lower bound itself satisfies it, that bound is the answer.
 
 *Proof.* By monotonicity, every representable value at or below the
 failing predecessor also fails. There is no representable value strictly
-between that predecessor and $r$. $\square$
+between that predecessor and $`r`$. $`\square`$
 
 The Number drivers search the ordered bit representations of nonnegative
 finite binary64 raw readings. Two endpoint tests and at most 63
 bisection probes give a 65-evaluation upper bound. The result maps back
-to the exact coordinate as $\max(T,E(r))$. The bound is constant because
-binary64 has fixed width \[[2](#ref-apackclock)\].
+to the exact coordinate as $`\max(T,E(r))`$. The bound is constant
+because binary64 has fixed width \[[2](#ref-apackclock)\].
 
-On a running segment, the exact active-time crossing is $\max(T,R+q-B)$.
-For a finite affine wall source with true downward projection and finite
-representable target $w$,
+On a running segment, the exact active-time crossing is
+$`\max(T,R+q-B)`$. For a finite affine wall source with true downward
+projection and finite representable target $`w`$,
 
-$$\operatorname{RD}(x)\ge w\quad\Longleftrightarrow\quad x\ge w.$$
+``` math
+\operatorname{RD}(x)\ge w\quad\Longleftrightarrow\quad x\ge w.
+```
 
-The forward direction follows from $\operatorname{RD}(x)\le x$; the
-reverse follows because $w$ is itself a representable candidate below
-$x$. Thus a wall anchor $(W_0,T_0)$ yields crossing coordinate
-$T_0+E(w)-E(W_0)$, bounded below by the present coordinate. Existing
+The forward direction follows from $`\operatorname{RD}(x)\le x`$; the
+reverse follows because $`w`$ is itself a representable candidate below
+$`x`$. Thus a wall anchor $`(W_0,T_0)`$ yields crossing coordinate
+$`T_0+E(w)-E(W_0)`$, bounded below by the present coordinate. Existing
 high-water eligibility and deliberately non-finite sources require
 separate branches. The equivalence does not justify an inverse under a
 different rounding policy.
@@ -799,11 +821,11 @@ The drivers retain an exact progression coordinate and change the wall
 anchor only when explicitly asked to set wall time. Dispatch does not
 rebase the coordinate \[[2](#ref-apackclock)\].
 
-On resume from sample $r_s$ at sample $r_r$, Number accounting sets
-$B'=M_{\mathrm{old}}(r_s)$ and $R'=r_r$ only if $r_r\ne r_s$; equal
-samples retain both anchors and the entire future map $M(r)$. Exact
-accounting uses the corresponding samples $T_s,T_r$ to set
-$B'=B+(T_s-R)$ and $R'=T_r$. Both use the old anchors and then clear
+On resume from sample $`r_s`$ at sample $`r_r`$, Number accounting sets
+$`B'=M_{\mathrm{old}}(r_s)`$ and $`R'=r_r`$ only if $`r_r\ne r_s`$;
+equal samples retain both anchors and the entire future map $`M(r)`$.
+Exact accounting uses the corresponding samples $`T_s,T_r`$ to set
+$`B'=B+(T_s-R)`$ and $`R'=T_r`$. Both use the old anchors and then clear
 suspension. Exact arithmetic preserves the map for a zero-span pause;
 Number accounting needs the explicit equality case to avoid
 reassociation.
@@ -852,12 +874,12 @@ includes two requested positive suspension increments and one
 zero-increment pause. At coarse origins, a positive increment can leave
 the raw Number reading unchanged; the oracle classifies these
 source-visible zero spans separately. Magnitudes include subnormals,
-exponent transitions, and origins up to $2^{970}$. Independent rational
-evaluation finds 42 strictly future crossings and 28 already-eligible
-lower bounds for each Number profile, and 70 strict crossings for the
-exact profile. A retained corpus of 392 certificates was also rechecked:
-it comprises 208 strict crossings and 184 already-satisfied lower
-bounds.
+exponent transitions, and origins up to $`2^{970}`$. Independent
+rational evaluation finds 42 strictly future crossings and 28
+already-eligible lower bounds for each Number profile, and 70 strict
+crossings for the exact profile. A retained corpus of 392 certificates
+was also rechecked: it comprises 208 strict crossings and 184
+already-satisfied lower bounds.
 
 Another 24 histories combine competing waits and, where supported, wall
 targets. They yield 120 first-event selections: 100 strict and 20
@@ -921,7 +943,7 @@ identifies the finite domains, source revisions, and results.
 ## 8.1 Public observations are not always scheduling authority
 
 For an ordinary exact-profile source, every raw Number reading is
-embedded through $E$. Its virtual companion instead registers an
+embedded through $`E`$. Its virtual companion instead registers an
 authoritative exact reader in the package-private
 `exactMonotonicSources` adapter. The controller selects that reader and
 uses the same scheduling kernel, but the information available to the
@@ -931,10 +953,11 @@ two environments differs \[[2](#ref-apackclock)\].
 There exist exact states with the same public monotonic Number but
 different eligibility for an exact duration.
 
-*Proof.* With zero suspension anchors, let $T_0=E(2^{53})$ and
-$T_1=T_0+E(0.25)$. Both nearest-even projections equal $2^{53}$. A wait
-due at $T_1$ is pending at $T_0$ and eligible at $T_1$. No decision
-based only on the shared public value can distinguish them. $\square$
+*Proof.* With zero suspension anchors, let $`T_0=E(2^{53})`$ and
+$`T_1=T_0+E(0.25)`$. Both nearest-even projections equal $`2^{53}`$. A
+wait due at $`T_1`$ is pending at $`T_0`$ and eligible at $`T_1`$. No
+decision based only on the shared public value can distinguish them.
+$`\square`$
 
 A source-adapter experiment reproduces this distinction. The exact
 reader dispatches the quarter-millisecond wait without changing the
@@ -947,11 +970,11 @@ physical source information.
 
 ## 8.2 A correspondence that does preserve exact execution
 
-Let one exact controller receive a finite Number sample $r_i$ at its
-$i$th authoritative read. Let another receive exactly $E(r_i)$ through
-the internal exact adapter. Match their initial states, wall samples,
-consumer actions, deferred notifications, callback effects, and finite
-job order. The richer interface then contributes no additional
+Let one exact controller receive a finite Number sample $`r_i`$ at its
+$`i`$th authoritative read. Let another receive exactly $`E(r_i)`$
+through the internal exact adapter. Match their initial states, wall
+samples, consumer actions, deferred notifications, callback effects, and
+finite job order. The richer interface then contributes no additional
 information.
 
 **Lemma 8 (equal-authority correspondence).** For the deterministic
@@ -960,16 +983,16 @@ observations, admitted priorities, dispatches, and resource requests
 under this coupling, up to systematic renaming of fresh entry and timer
 identities.
 
-*Proof.* Ordinary source conversion yields $E(r_i)$, identical to the
+*Proof.* Ordinary source conversion yields $`E(r_i)`$, identical to the
 other adapter’s authoritative input. Initially the controller states
 agree under that renaming. At a corresponding transition, the kernel
 therefore receives equal state and effective inputs, takes the same
 branches, emits the same outputs, and produces equal successor state.
 Coupled callback effects and job delivery preserve the induction
 hypothesis. By induction the finite observable traces agree. This proof
-assumes the adapter implements $E$ correctly and the stated transition
+assumes the adapter implements $`E`$ correctly and the stated transition
 model describes the kernel; it does not establish those premises by
-inspection alone. $\square$
+inspection alone. $`\square`$
 
 This relation requires equal authoritative information, not just equal
 public readings. Experiment A1 checks it with generated legal source
@@ -978,8 +1001,9 @@ order, it compares sleep settlement, cancellation, normalized
 source-read traces, deferred and stale delivery, and ownership.
 Normalization pairs each Number-reader invocation with the corresponding
 exact-reader invocation without identifying the functions themselves. A
-quarter-millisecond source at $2^{53}$ serves as a negative control: it
-supplies richer information while retaining equal public observations.
+quarter-millisecond source at $`2^{53}`$ serves as a negative control:
+it supplies richer information while retaining equal public
+observations.
 
 There is also a useful common fragment across different profiles.
 Restrict origins, raw updates, durations, active anchors, wall values,
@@ -1154,14 +1178,14 @@ testing \[[36](#ref-apacknumerical)\].
 The studies retain different observations and impose different relations
 on them:
 
-| Study | Observations retained                                                                                                              | Relation checked                                                                                                                  |
-|:------|:-----------------------------------------------------------------------------------------------------------------------------------|:----------------------------------------------------------------------------------------------------------------------------------|
-| S     | Callback identities and readings under an explicit observation protocol; source-read records in separate controller cases          | Profile-specific agreement with an independent oracle under the stated history grammar                                            |
-| R     | Phase-labelled source reads, deadline outcome, callback order, and ownership under prescribed wall histories                       | Expectations for immediate and deferred resumption policies; paired differences in information acquisition and outcome            |
-| A1    | Normalized source reads and resource events, callbacks, sleep settlements, and ownership checkpoints                               | Trace equality under coupled actions, delivery opportunities, and equal authoritative source information                          |
-| A2    | Public readings, duration-program traces, sleep settlements, and pending counts                                                    | Agreement across profiles in the bounded integer fragment under matched ideal servicing                                           |
-| C     | Application traces, outcomes, and monitor predicates; logical resources at settlement and rest in exploration and focused controls | Agreement in controlled profile runs; application and cleanup laws in exploration; equality of replay steps, traces, and outcomes |
-| E     | Callback identities and wall/active times, cancellation effects on the trace, and final logical cleanup                            | Agreement with the declarative model across five environments in the shared bounded fragment                                      |
+| Study | Observations retained | Relation checked |
+|:---|:---|:---|
+| S | Callback identities and readings under an explicit observation protocol; source-read records in separate controller cases | Profile-specific agreement with an independent oracle under the stated history grammar |
+| R | Phase-labelled source reads, deadline outcome, callback order, and ownership under prescribed wall histories | Expectations for immediate and deferred resumption policies; paired differences in information acquisition and outcome |
+| A1 | Normalized source reads and resource events, callbacks, sleep settlements, and ownership checkpoints | Trace equality under coupled actions, delivery opportunities, and equal authoritative source information |
+| A2 | Public readings, duration-program traces, sleep settlements, and pending counts | Agreement across profiles in the bounded integer fragment under matched ideal servicing |
+| C | Application traces, outcomes, and monitor predicates; logical resources at settlement and rest in exploration and focused controls | Agreement in controlled profile runs; application and cleanup laws in exploration; equality of replay steps, traces, and outcomes |
+| E | Callback identities and wall/active times, cancellation effects on the trace, and final logical cleanup | Agreement with the declarative model across five environments in the shared bounded fragment |
 
 A1 normalizes fresh resource identities and the two authoritative reader
 paths; both paths enter the same exact controller. A2 excludes concrete
@@ -1191,19 +1215,19 @@ evidence.
 
 ## 9.1 Relational laws worth standardizing
 
-| Law                                  | Required qualification                                                                                                                                      |
-|:-------------------------------------|:------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Eligibility safety                   | Eligibility uses the authoritative domain                                                                                                                   |
-| At-most-once and cancellation safety | Cancel before dispatch; re-registration creates a new entry                                                                                                 |
-| Stable admitted priority             | Couple keys, observations and relevant callback effects                                                                                                     |
-| Duration isolation                   | Wall reads preserve stored duration due values                                                                                                              |
-| Resumption checkpoint                | Actual open transition; unresolved wall deadlines; supported normal completion; admission before return, with dispatch deferred                             |
-| Advance completeness                 | Admitted endpoint; finite servicing; uninterrupted active interval                                                                                          |
-| First crossing                       | Monotone predicate on the declared trajectory and domain                                                                                                    |
-| Zero-span active-time identity       | Equal authoritative samples; preserve the future active-time map as well as the current reading                                                             |
-| Exact partition endpoint             | Equal embedded sums; trace equality needs further coupling                                                                                                  |
-| Cleanup and ownership                | Supported source behavior and reconciliation boundaries                                                                                                     |
-| Conditional progress                 | Authoritative eligibility; continued fair servicing; finite callbacks, asynchronous work, and reconciliation; no cancellation, closure, or indefinite pause |
+| Law | Required qualification |
+|:---|:---|
+| Eligibility safety | Eligibility uses the authoritative domain |
+| At-most-once and cancellation safety | Cancel before dispatch; re-registration creates a new entry |
+| Stable admitted priority | Couple keys, observations and relevant callback effects |
+| Duration isolation | Wall reads preserve stored duration due values |
+| Resumption checkpoint | Actual open transition; unresolved wall deadlines; supported normal completion; admission before return, with dispatch deferred |
+| Advance completeness | Admitted endpoint; finite servicing; uninterrupted active interval |
+| First crossing | Monotone predicate on the declared trajectory and domain |
+| Zero-span active-time identity | Equal authoritative samples; preserve the future active-time map as well as the current reading |
+| Exact partition endpoint | Equal embedded sums; trace equality needs further coupling |
+| Cleanup and ownership | Supported source behavior and reconciliation boundaries |
+| Conditional progress | Authoritative eligibility; continued fair servicing; finite callbacks, asynchronous work, and reconciliation; no cancellation, closure, or indefinite pause |
 
 A `maxSteps` limit counts dispatched callbacks. It cannot preempt a
 callback that never returns, unbounded Promise activity, or every
@@ -1271,13 +1295,13 @@ The orderings implementation supplies external reply, abort, and
 owner-lifecycle lanes \[[38](#ref-apackorderings)\]. Complete
 enumeration covers four finite scenario models:
 
-| Model | Interactions explored                                                | Schedules |
-|:------|:---------------------------------------------------------------------|----------:|
-| O1    | Reply, timeout, retry, and late reply                                |         8 |
-| O2    | Abort interleaved with the O1 interactions                           |        22 |
-| O5    | Owner closure interleaved with the O1 interactions                   |        22 |
-| O6    | Owner suspension and resumption interleaved with the O1 interactions |        60 |
-| Total | Four finite models with the same two-attempt consumer                |       112 |
+| Model | Interactions explored | Schedules |
+|:---|:---|---:|
+| O1 | Reply, timeout, retry, and late reply | 8 |
+| O2 | Abort interleaved with the O1 interactions | 22 |
+| O5 | Owner closure interleaved with the O1 interactions | 22 |
+| O6 | Owner suspension and resumption interleaved with the O1 interactions | 60 |
+| Total | Four finite models with the same two-attempt consumer | 112 |
 
 All 112 schedules satisfy the application monitor and resource checks.
 Both pending consumer sleeps and `schedule.clockControl.waiting()` are
@@ -1403,10 +1427,10 @@ Proposition 5. Non-transitivity was the defect; the choice of
 boundary-ticket policy remains a separate question of semantics.
 
 Internal rebasing can make irrelevant work affect the source trajectory.
-In revision `f2c741c`, advance to $2^{53}$, reset wall to 1000, register
-a duration of 2 and a wall target of 1001.5, then drain. Adding empty
-deadlines at 1000.5 and 1001 changes both the meaningful callback order
-and the final wall reading:
+In revision `f2c741c`, advance to $`2^{53}`$, reset wall to 1000,
+register a duration of 2 and a wall target of 1001.5, then drain. Adding
+empty deadlines at 1000.5 and 1001 changes both the meaningful callback
+order and the final wall reading:
 
 | Revision and added work                | Meaningful order   | Final wall |
 |:---------------------------------------|:-------------------|-----------:|
@@ -1446,7 +1470,7 @@ mixture of timer kinds \[[40](#ref-sinonPinned)\].
 The common corpus contains 128 generated programs. Each has 3–8 roots
 due at integer offsets 1–40, cancellations, positive children registered
 synchronously or through native Promises, and cancellation from
-callbacks. All intermediates remain in $[0,50]$, where the compared
+callbacks. All intermediates remain in $`[0,50]`$, where the compared
 arithmetic is exact. A declarative model sorts live records by integer
 due value and ticket, then applies each callback’s declared effects.
 Across 640 implementation/program executions, callback identities,
@@ -1479,23 +1503,23 @@ evidence is limited to one local engine and the stated common fragment.
 
 # 12. Algorithmic and practical costs
 
-Let $n$ denote live entries, $k$ the deadlines promoted during an
-operation, $h$ environment-induced reconciliation retries, and $b$ exact
-operand width. Indexed heap insertion and removal use $O(\log n)$
-comparisons and moves; head inspection is constant time, and live
-storage is $O(n)$ entries. Promotion removes an entry from one heap and
-inserts it into another, giving $O(k\log n)$ queue work. Each unresolved
-deadline is promoted at most once, but a large group can still impose
-synchronous latency.
+Let $`n`$ denote live entries, $`k`$ the deadlines promoted during an
+operation, $`h`$ environment-induced reconciliation retries, and $`b`$
+exact operand width. Indexed heap insertion and removal use
+$`O(\log n)`$ comparisons and moves; head inspection is constant time,
+and live storage is $`O(n)`$ entries. Promotion removes an entry from
+one heap and inserts it into another, giving $`O(k\log n)`$ queue work.
+Each unresolved deadline is promoted at most once, but a large group can
+still impose synchronous latency.
 
 Whole operations can do more work than these primitives. `now`, `until`,
 suspension/resumption, head cancellation, and some duration
 registrations can observe and promote deadlines. Their queue cost can be
-$O((k+1)\log n)$, in addition to source calls and work caused by
+$`O((k+1)\log n)`$, in addition to source calls and work caused by
 reentry. Constant-time active-anchor accounting therefore does not make
 `resume()` constant time. Dispatch includes removal, reconciliation,
 promotion, and user work. Closure is linear in retained entries and
-pending sleep references. A finite $h$ can be arbitrarily large:
+pending sleep references. A finite $`h`$ can be arbitrarily large:
 constant stack depth does not bound total reconciliation time
 \[[2](#ref-apackclock)\].
 
@@ -1508,12 +1532,12 @@ representation realizes the exact-duration contract; the contract does
 not require that representation.
 
 The bounds also depend on finite-state assumptions. Each assigned
-scheduling ticket must satisfy $0\le j<2^{53}$, including tickets
+scheduling ticket must satisfy $`0\le j<2^{53}`$, including tickets
 consumed by promotion; the implementation does not dynamically enforce
-exhaustion. Heap lengths must be below $2^{31}$. The loop uses
+exhaustion. Heap lengths must be below $`2^{31}`$. The loop uses
 `length >> 1` and computes child shifts only for indices below that
 half-length, so its shifts are safe under this bound without a stricter
-$2^{30}$ limit.
+$`2^{30}`$ limit.
 
 ## 12.1 Host wake plans and ownership
 
@@ -1550,29 +1574,29 @@ proportional speedup or detection of a held-out defect.
 ## 12.2 Synchronous promotion backlogs
 
 Experiment D2 fixes its matrix before collection: pending counts
-$n=128,4096,32768$, independently varied newly reached counts $k$, and
-six invocation paths—`now`, `suspend`, `resume`, `until` registration,
-controlling-head cancellation, and timer wake. The wake also records
-first-callback latency. Each of the 132 matrix points runs in three
-fresh processes, with two warmups and five measured repetitions per
-process: 1,980 measured invocations. Setup, forced GC, assertions, and
-cleanup are outside the timed interval. Read and lifecycle operations
-execute no user callback during measurement; a wake executes one minimal
-callback. The declared illustrative budgets are 1 ms for a small
-synchronous operation and 16.7 ms for a nominal 60 Hz frame interval.
-They represent possible application requirements, not universal service
-limits. D2 and the representation study F retain their original source
-revision and environment; their timings have not been recollected for
-the resumption change.
+$`n=128,4096,32768`$, independently varied newly reached counts $`k`$,
+and six invocation paths—`now`, `suspend`, `resume`, `until`
+registration, controlling-head cancellation, and timer wake. The wake
+also records first-callback latency. Each of the 132 matrix points runs
+in three fresh processes, with two warmups and five measured repetitions
+per process: 1,980 measured invocations. Setup, forced GC, assertions,
+and cleanup are outside the timed interval. Read and lifecycle
+operations execute no user callback during measurement; a wake executes
+one minimal callback. The declared illustrative budgets are 1 ms for a
+small synchronous operation and 16.7 ms for a nominal 60 Hz frame
+interval. They represent possible application requirements, not
+universal service limits. D2 and the representation study F retain their
+original source revision and environment; their timings have not been
+recollected for the resumption change.
 
 Reported medians are the median of three process medians, each based on
-five measurements. At $n=32768,k=32767$, median `now()` times are 7.305
-ms for deadline-clock and 21.829 ms for exact-clock; `resume()` takes
-7.019 and 21.346 ms. All 90 raw exact-profile samples across the six
-saturated-backlog paths exceed 16.7 ms, ranging from 18.094 to 25.511
-ms. At $n=4096,k=4095$, `now()` medians are 0.969 and 2.303 ms. At the
-largest queue with only $k=16$, they are 0.036 and 0.126 ms. The
-distinction between pending entries and newly reached deadlines is
+five measurements. At $`n=32768,k=32767`$, median `now()` times are
+7.305 ms for deadline-clock and 21.829 ms for exact-clock; `resume()`
+takes 7.019 and 21.346 ms. All 90 raw exact-profile samples across the
+six saturated-backlog paths exceed 16.7 ms, ranging from 18.094 to
+25.511 ms. At $`n=4096,k=4095`$, `now()` medians are 0.969 and 2.303 ms.
+At the largest queue with only $`k=16`$, they are 0.036 and 0.126 ms.
+The distinction between pending entries and newly reached deadlines is
 therefore consequential in practice.
 
 ![Synchronous now() costs under full and small promotion backlogs. Points are medians of three process medians; vertical ranges show their minimum and maximum, not confidence intervals. Each process has five measurements after warmup. Both axes are logarithmic. Budgets were selected before collection.](assets/promotion-backlogs.png)
@@ -1586,7 +1610,7 @@ collection or operating-system scheduling. Collection was sequential,
 with no competing research workloads during the coordinated measurement
 window, but other host activity was not eliminated.
 
-The $O(k\log n)$ analysis and measurements both show that eager
+The $`O(k\log n)`$ analysis and measurements both show that eager
 promotion can impose substantial synchronous work, even during a read.
 This is the cost of the present realization, not a lower bound imposed
 by the observation contract. The revised resumption checkpoint also
@@ -1624,13 +1648,13 @@ coordinates.
 The table reports total times in milliseconds, summarized as the median
 of three process medians; the artifact retains their full ranges.
 
-| Integrated workload                                                               | Default | Deadline |  Exact |
-|:----------------------------------------------------------------------------------|--------:|---------:|-------:|
-| 50,000 active reads; ordinary changing Number inputs                              |   1.845 |    2.242 | 32.507 |
-| Register 4,096 waits; cancel alternate entries                                    |   1.074 |    1.025 |  2.588 |
-| Dispatch 4,096 pre-registered due callbacks                                       |   1.155 |    1.198 |  5.070 |
-| Drive 1,024 distinct fractional event times                                       |  20.450 |   20.212 |  5.616 |
-| 1,000 request timeouts; cancel 80%; service remaining timeouts and retry backoffs |   0.594 |    0.675 |  1.465 |
+| Integrated workload | Default | Deadline | Exact |
+|:---|---:|---:|---:|
+| 50,000 active reads; ordinary changing Number inputs | 1.845 | 2.242 | 32.507 |
+| Register 4,096 waits; cancel alternate entries | 1.074 | 1.025 | 2.588 |
+| Dispatch 4,096 pre-registered due callbacks | 1.155 | 1.198 | 5.070 |
+| Drive 1,024 distinct fractional event times | 20.450 | 20.212 | 5.616 |
+| 1,000 request timeouts; cancel 80%; service remaining timeouts and retry backoffs | 0.594 | 0.675 | 1.465 |
 
 Supplying precomputed exact embeddings of the same Number samples
 reduces the exact read interval from 32.507 to 24.375 ms. Embedding is
@@ -1653,8 +1677,8 @@ Profile substitution still depends on the temporal contract, regardless
 of these timings.
 
 The Number search also admits a possible optimization. While running
-with identity anchors $B=R=0$, its map simplifies to $M(r)=r$, so the
-first coordinate for a finite target is $\max(T,E(q))$ without
+with identity anchors $`B=R=0`$, its map simplifies to $`M(r)=r`$, so
+the first coordinate for a finite target is $`\max(T,E(q))`$ without
 bisection. A proved fast path could use this case and retain the general
 search after suspension. It has not been implemented or timed here. The
 observed driver advantage therefore characterizes these implementations,
@@ -1740,12 +1764,14 @@ The lattice is exact for finite binary64 **millisecond inputs**. Its
 relationship to another unit must be established separately. In
 particular,
 
-$$1\text{ ns}=\frac{1}{10^6}\text{ ms}=\frac{1}{2^6\,5^6}\text{ ms},\qquad
-\frac{1\text{ ns}}{2^{-1074}\text{ ms}}=\frac{2^{1068}}{5^6}\notin\mathbb{Z}.$$
+``` math
+1\text{ ns}=\frac{1}{10^6}\text{ ms}=\frac{1}{2^6\,5^6}\text{ ms},\qquad
+\frac{1\text{ ns}}{2^{-1074}\text{ ms}}=\frac{2^{1068}}{5^6}\notin\mathbb{Z}.
+```
 
 A native integer-nanosecond source therefore needs a conversion policy.
-Within the admitted range, counts divisible by $5^6=15625$ embed exactly
-in this lattice; the denominator prevents exact embedding of the
+Within the admitted range, counts divisible by $`5^6=15625`$ embed
+exactly in this lattice; the denominator prevents exact embedding of the
 remaining counts. Node’s `process.hrtime.bigint()` returns integer
 nanosecond counts and permits subtraction before conversion
 \[[41](#ref-nodeHrtime)\]. The public clock API accepts Numbers, so any
@@ -1848,17 +1874,17 @@ implementation decision under examination.
 
 ## A.1 Source identities and study scope
 
-| Role                                                             | Full revision                              |
-|:-----------------------------------------------------------------|:-------------------------------------------|
+| Role | Full revision |
+|:---|:---|
 | Current implementation; R adopted policy; refreshed A1/A2/C/D1/S | `82bd825ee63f9f72c7a0f692b3aab0563c77f481` |
-| R deferred-policy comparison                                     | `22c5e832e5eaf78f6ec083b1281fee13254db662` |
-| Original A–F baseline, including B/E and all D2/F measurements   | `eaf482aba9478f06b5d1dfe776031f4682aa3807` |
-| Earlier maintained conformance and S baseline                    | `14cfc5c0f04cff65029e3025b6400da8eb133dba` |
-| Orderings for canonical C/E, including the current C refresh     | `625ed74e77a7a8bb56bd87fdca8a1590a1be3f64` |
-| Orderings for the supplied repository C rerun                    | `d7f987bf98c8fa626bfd4025f72585178e6c72d3` |
-| Early queue/boundary witness                                     | `a0825f0e26c5371e9df4cd1bdf93a52a3609fe8f` |
-| Historical reanchor witness                                      | `f2c741cb6016c4bec458f37efcdc1d5082bf5851` |
-| Sinon fake-timers 15.5.0 release                                 | `98201ac58e7ee89b7d0bb2c6617c4ec711f64db9` |
+| R deferred-policy comparison | `22c5e832e5eaf78f6ec083b1281fee13254db662` |
+| Original A–F baseline, including B/E and all D2/F measurements | `eaf482aba9478f06b5d1dfe776031f4682aa3807` |
+| Earlier maintained conformance and S baseline | `14cfc5c0f04cff65029e3025b6400da8eb133dba` |
+| Orderings for canonical C/E, including the current C refresh | `625ed74e77a7a8bb56bd87fdca8a1590a1be3f64` |
+| Orderings for the supplied repository C rerun | `d7f987bf98c8fa626bfd4025f72585178e6c72d3` |
+| Early queue/boundary witness | `a0825f0e26c5371e9df4cd1bdf93a52a3609fe8f` |
+| Historical reanchor witness | `f2c741cb6016c4bec458f37efcdc1d5082bf5851` |
+| Sinon fake-timers 15.5.0 release | `98201ac58e7ee89b7d0bb2c6617c4ec711f64db9` |
 
 The current clock tree is `5f8aa171cf7629c44ab5e3931097c628e67b75f1`.
 The original A–F baseline is the merge of PR \#20, with tree
@@ -1878,17 +1904,17 @@ browser or mutation run.
 
 ## A.2 Current functional evidence
 
-| Evidence                    | Result and unit                                                                                     |
-|:----------------------------|:----------------------------------------------------------------------------------------------------|
-| A1                          | 64 pairs, 128 executions, 9,536 coupled checkpoints; no mismatch                                    |
-| A2                          | 32 histories in each of three profiles, 96 executions; 2,944 checkpoints per profile                |
-| Independent A embeddings    | 423 exact values checked with Python rational arithmetic                                            |
-| R                           | 24 pairs, 48 executions; 18 changed read traces, six changed deadline outcomes                      |
-| S                           | 600 histories per deadline-capable profile; 1,200 executions; no extra observation after resumption |
-| Maintained corpus           | 48 core history/profile executions; one additional exact-overflow execution                         |
-| Selected conformance suites | 86 passing test-runner cases; sixteen paired adapter histories are a separately identified subset   |
-| Canonical C                 | 112 schedules in four complete finite models; 11 specification tests; 15 focused controls           |
-| D1                          | 44 scenarios, 6,130 callbacks; peak one live timer and one queued turn                              |
+| Evidence | Result and unit |
+|:---|:---|
+| A1 | 64 pairs, 128 executions, 9,536 coupled checkpoints; no mismatch |
+| A2 | 32 histories in each of three profiles, 96 executions; 2,944 checkpoints per profile |
+| Independent A embeddings | 423 exact values checked with Python rational arithmetic |
+| R | 24 pairs, 48 executions; 18 changed read traces, six changed deadline outcomes |
+| S | 600 histories per deadline-capable profile; 1,200 executions; no extra observation after resumption |
+| Maintained corpus | 48 core history/profile executions; one additional exact-overflow execution |
+| Selected conformance suites | 86 passing test-runner cases; sixteen paired adapter histories are a separately identified subset |
+| Canonical C | 112 schedules in four complete finite models; 11 specification tests; 15 focused controls |
+| D1 | 44 scenarios, 6,130 callbacks; peak one live timer and one queued turn |
 
 R uses four servicing states, three wall histories, and two profiles
 under each policy. Raw monotonic time stays at zero; wall values are 0,
@@ -1977,17 +2003,17 @@ temporary directories; it does not edit the production implementation.
 Reproducing D2/F requires the original baseline and a separate
 measurement window without concurrent mutation or research workloads.
 
-| Artifact                                  | Supported claim                                                                                     |
-|:------------------------------------------|:----------------------------------------------------------------------------------------------------|
-| `evidence/current/`                       | Current A1/A2/C/D1/S reruns, selected conformance tests, source/command manifests, and CI snapshots |
-| `evidence/R/`                             | Paired resumption-policy traces, source delta, fixed design, results, and limitations               |
-| `evidence/handoff/`                       | Supplied source-matched Node/browser/package evidence and raw mutation reports                      |
-| `research/v3.5-audits/`                   | Independent handoff recount and R trace-consistency audit                                           |
-| `evidence/A/` through `evidence/F/`       | Original functional and performance evidence, retained at its recorded revisions                    |
-| `evidence/S/` and `evidence/maintenance/` | Earlier supplement, maintained-method review, and separately attributed CI records                  |
-| `experiments/experiment-c/`               | Canonical consumer, runner, and specification used by the report                                    |
-| `baseline-v2/`                            | Earlier numerical and historical witness evidence                                                   |
-| `experiment-evidence-ledger.md`           | Claim-by-claim methods, results, provenance, and limits                                             |
+| Artifact | Supported claim |
+|:---|:---|
+| `evidence/current/` | Current A1/A2/C/D1/S reruns, selected conformance tests, source/command manifests, and CI snapshots |
+| `evidence/R/` | Paired resumption-policy traces, source delta, fixed design, results, and limitations |
+| `evidence/handoff/` | Supplied source-matched Node/browser/package evidence and raw mutation reports |
+| `research/v3.5-audits/` | Independent handoff recount and R trace-consistency audit |
+| `evidence/A/` through `evidence/F/` | Original functional and performance evidence, retained at its recorded revisions |
+| `evidence/S/` and `evidence/maintenance/` | Earlier supplement, maintained-method review, and separately attributed CI records |
+| `experiments/experiment-c/` | Canonical consumer, runner, and specification used by the report |
+| `baseline-v2/` | Earlier numerical and historical witness evidence |
+| `experiment-evidence-ledger.md` | Claim-by-claim methods, results, provenance, and limits |
 
 Passing an expected-defect witness verifies its reproduction, not the
 old implementation. A remote job status is not a local rerun. A live
@@ -2046,7 +2072,7 @@ on a universal interpretation of decimal-looking literals.
 
 # References
 
-<div id="refs" class="references csl-bib-body" entry-spacing="1">
+<div id="refs" class="references csl-bib-body" data-entry-spacing="1">
 
 <div id="ref-goldsteintaxonomy2017" class="csl-entry">
 
@@ -2063,9 +2089,9 @@ SpringSim-TMS/DEVS, 23–26 April 2017.</span>
 <div id="ref-apackclock" class="csl-entry">
 
 <span class="csl-left-margin">\[2\]
-</span><span class="csl-right-inline">apack-clock contributors.
-<span class="nocase">apack-clock</span>: Three clock implementations,
-tests and build configuration. 2026.
+</span><span class="csl-right-inline"><span class="nocase">apack-clock
+contributors</span>. <span class="nocase">apack-clock</span>: Three
+clock implementations, tests and build configuration. 2026.
 <https://github.com/spankyed/apack-clock/tree/82bd825ee63f9f72c7a0f692b3aab0563c77f481>.
 Current source revision 82bd825ee63f9f72c7a0f692b3aab0563c77f481;
 earlier experimental revisions are identified separately in Appendix
@@ -2076,8 +2102,8 @@ A.</span>
 <div id="ref-apackcontract" class="csl-entry">
 
 <span class="csl-left-margin">\[3\]
-</span><span class="csl-right-inline">apack-clock contributors. Temporal
-contract and conformance profile. 2026.
+</span><span class="csl-right-inline"><span class="nocase">apack-clock
+contributors</span>. Temporal contract and conformance profile. 2026.
 <https://github.com/spankyed/apack-clock/blob/82bd825ee63f9f72c7a0f692b3aab0563c77f481/docs/temporal-contract.md>.
 Temporal contract at revision 82bd825ee63f9f72c7a0f692b3aab0563c77f481,
 including the resumption observation checkpoint.</span>
@@ -2216,9 +2242,9 @@ Java SE 8 API specification; accessed 7 December 2026.</span>
 <div id="ref-libuvtimers" class="csl-entry">
 
 <span class="csl-left-margin">\[17\]
-</span><span class="csl-right-inline">libuv contributors.
-<span class="nocase">uv_timer_t</span>: Timer handle.
-<https://docs.libuv.org/en/v1.x/timer.html>. Official v1.x
+</span><span class="csl-right-inline"><span class="nocase">libuv
+contributors</span>. <span class="nocase">uv_timer_t</span>: Timer
+handle. <https://docs.libuv.org/en/v1.x/timer.html>. Official v1.x
 documentation; accessed 7 December 2026.</span>
 
 </div>
@@ -2260,8 +2286,8 @@ paths.</span>
 <div id="ref-libuvloop" class="csl-entry">
 
 <span class="csl-left-margin">\[21\]
-</span><span class="csl-right-inline">libuv contributors.
-<span class="nocase">uv_loop_t</span>: Event loop.
+</span><span class="csl-right-inline"><span class="nocase">libuv
+contributors</span>. <span class="nocase">uv_loop_t</span>: Event loop.
 <https://docs.libuv.org/en/v1.x/loop.html>. Official v1.x documentation;
 cached uv_now and explicit uv_update_time.</span>
 
@@ -2282,8 +2308,9 @@ man-pages 6.19; accessed 7 December 2026.</span>
 <div id="ref-systemd" class="csl-entry">
 
 <span class="csl-left-margin">\[23\]
-</span><span class="csl-right-inline">systemd contributors.
-<span class="nocase">systemd.timer</span>: Timer unit configuration.
+</span><span class="csl-right-inline"><span class="nocase">systemd
+contributors</span>. <span class="nocase">systemd.timer</span>: Timer
+unit configuration.
 <https://freedesktop.org/software/systemd/man/latest/systemd.timer.html>.
 Official documentation displaying systemd 262; accessed 7 December
 2026.</span>
@@ -2427,8 +2454,9 @@ Numerical Computation Guide.</span>
 <div id="ref-apacknumerical" class="csl-entry">
 
 <span class="csl-left-margin">\[36\]
-</span><span class="csl-right-inline">apack-clock contributors.
-Numerical conformance corpus and source-adapter tests. 2026.
+</span><span class="csl-right-inline"><span class="nocase">apack-clock
+contributors</span>. Numerical conformance corpus and source-adapter
+tests. 2026.
 <https://github.com/spankyed/apack-clock/tree/82bd825ee63f9f72c7a0f692b3aab0563c77f481/tests>.
 Source revision 82bd825ee63f9f72c7a0f692b3aab0563c77f481; numerical
 corpus, independent oracle, and exact-clock source-adapter
@@ -2449,8 +2477,9 @@ Official metric definitions and treatment of timeouts and errors.</span>
 <div id="ref-apackorderings" class="csl-entry">
 
 <span class="csl-left-margin">\[38\]
-</span><span class="csl-right-inline">apack-orderings contributors.
-<span class="nocase">apack-orderings</span>: Source and documentation.
+</span><span class="csl-right-inline"><span class="nocase">apack-orderings
+contributors</span>. <span class="nocase">apack-orderings</span>: Source
+and documentation.
 <https://github.com/spankyed/apack-orderings/tree/625ed74e77a7a8bb56bd87fdca8a1590a1be3f64>.
 Lifecycle-control and passing-run-observation feature revision
 625ed74e77a7a8bb56bd87fdca8a1590a1be3f64.</span>
@@ -2460,8 +2489,9 @@ Lifecycle-control and passing-run-observation feature revision
 <div id="ref-apackmutation" class="csl-entry">
 
 <span class="csl-left-margin">\[39\]
-</span><span class="csl-right-inline">apack-clock contributors. Mutation
-acceptance gate and equivalence ledger. 2026.
+</span><span class="csl-right-inline"><span class="nocase">apack-clock
+contributors</span>. Mutation acceptance gate and equivalence ledger.
+2026.
 <https://github.com/spankyed/apack-clock/blob/82bd825ee63f9f72c7a0f692b3aab0563c77f481/scripts/mutation-gate.mjs>.
 Source revision 82bd825ee63f9f72c7a0f692b3aab0563c77f481; accompanying
 ledger mutation-equivalents.json and Stryker configuration reviewed at
@@ -2494,9 +2524,9 @@ Node.js v24.22.3 API documentation; accessed 7 December 2026.</span>
 <div id="ref-apackpr20" class="csl-entry">
 
 <span class="csl-left-margin">\[42\]
-</span><span class="csl-right-inline">apack-clock contributors. Pull
-request 20: Harden registration ownership, zero-span suspension
-identity, and the canonical contract. 2026.
+</span><span class="csl-right-inline"><span class="nocase">apack-clock
+contributors</span>. Pull request 20: Harden registration ownership,
+zero-span suspension identity, and the canonical contract. 2026.
 <https://github.com/spankyed/apack-clock/pull/20>. Merged as
 eaf482aba9478f06b5d1dfe776031f4682aa3807.</span>
 
@@ -2505,8 +2535,8 @@ eaf482aba9478f06b5d1dfe776031f4682aa3807.</span>
 <div id="ref-apackverification" class="csl-entry">
 
 <span class="csl-left-margin">\[43\]
-</span><span class="csl-right-inline">apack-clock contributors.
-Continuous integration run 48222415179. 2026.
+</span><span class="csl-right-inline"><span class="nocase">apack-clock
+contributors</span>. Continuous integration run 48222415179. 2026.
 <https://github.com/spankyed/apack-clock/actions/runs/48222415179>.
 Recorded head 14cfc5c0f04cff65029e3025b6400da8eb133dba; completed jobs
 and source attribution preserved in the accompanying evidence.</span>

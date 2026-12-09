@@ -6,7 +6,7 @@ Research draft v3.5 · 9 December 2026 · Not peer reviewed
 
 ## Read the report
 
-- **[`report.pdf`](report.pdf)** — Typeset 32-page publication PDF (SHA-256 `94deec412823966332e9024c18eb0419f896f23ff312ad6885207ddae3d610e1`).
+- **[`report.pdf`](report.pdf)** — Typeset 32-page publication PDF (SHA-256 `72efb8ede02f85b00a7c51b8ede9dc007305546d9b7893f5d50316fb4dc8fed4`).
 - **[`report.md`](report.md)** — Generated GitHub-readable Markdown view.
 - **[`manuscript.md`](manuscript.md)** — Single editable source manuscript (`report.md`, [`report.tex`](report.tex), and `report.pdf` are generated from this file together with [`references.bib`](references.bib) and [`assets/`](assets/)).
 

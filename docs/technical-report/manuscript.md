@@ -33,7 +33,11 @@ These questions cannot be settled by choosing a priority queue. They require a c
 2. **Arbitration:** which eligible entry has priority.
 3. **Progression:** which source state and observation the virtual environment presents next.
 
-These decisions depend on an observation protocol: which operations consult a source, which may defer consultation, and what a sample makes persistent. Equal source trajectories need not produce equal admission histories when these protocols differ. Resource ownership cuts across all three decisions. Cancellation, suspension, closure, and reentrant source calls must keep scheduled work and its delivery resources consistent with the clock's lifecycle. We use *virtual clock* in the testing-library sense of a controllable time service. Simulation research also distinguishes simulated, logical, and virtual event times; those terms carry meanings beyond this use [@goldsteintaxonomy2017].
+Resource ownership cuts across all three decisions. Cancellation, suspension, closure, and reentrant source calls must keep scheduled work and its delivery resources consistent with the clock's lifecycle.
+
+These decisions also depend on an observation protocol: which operations consult a source, which may defer consultation, and what a sample makes persistent. Equal source trajectories need not produce equal admission histories when these protocols differ.
+
+We use *virtual clock* in the testing-library sense of a controllable time service. Simulation research also distinguishes simulated, logical, and virtual event times; those terms carry meanings beyond this use [@goldsteintaxonomy2017].
 
 apack-clock exposes these choices through a small JavaScript interface. Consumers receive time readings and scheduling operations; a separate controller owns suspension, resumption, and closure. Its three profiles each have a companion `TestClock` that drives the production controller [@apackclock; @apackcontract]. Sharing that controller removes duplicated scheduling logic. It leaves a separate question: does the test driver supply the right observations at the right points in the execution?
 

@@ -2,12 +2,14 @@
 \PassOptionsToPackage{unicode}{hyperref}
 \PassOptionsToPackage{hyphens}{url}
 \PassOptionsToPackage{dvipsnames,svgnames,x11names}{xcolor}
-%
 \documentclass[
+  american,
   10pt,
 ]{article}
+\usepackage{xcolor}
+\usepackage[letterpaper,margin=0.85in]{geometry}
 \usepackage{amsmath,amssymb}
-\usepackage{setspace}
+\setcounter{secnumdepth}{5}
 \usepackage{iftex}
 \ifPDFTeX
   \usepackage[T1]{fontenc}
@@ -28,6 +30,7 @@
   \usepackage[]{microtype}
   \UseMicrotypeSet[protrusion]{basicmath} % disable protrusion for tt fonts
 }{}
+\usepackage{setspace}
 \makeatletter
 \@ifundefined{KOMAClassName}{% if non-KOMA class
   \IfFileExists{parskip.sty}{%
@@ -38,8 +41,6 @@
 }{% if KOMA class
   \KOMAoptions{parskip=half}}
 \makeatother
-\usepackage{xcolor}
-\usepackage[letterpaper,margin=0.85in]{geometry}
 \usepackage{color}
 \usepackage{fancyvrb}
 \newcommand{\VerbBar}{|}
@@ -79,32 +80,30 @@
 \newcommand{\VerbatimStringTok}[1]{\textcolor[rgb]{0.25,0.44,0.63}{#1}}
 \newcommand{\WarningTok}[1]{\textcolor[rgb]{0.38,0.63,0.69}{\textbf{\textit{#1}}}}
 \usepackage{longtable,booktabs,array}
+\usepackage{caption}
+\captionsetup[table]{skip=6pt}
+\newcounter{none} % for unnumbered tables
 \usepackage{calc} % for calculating minipage widths
 % Correct order of tables after \paragraph or \subparagraph
 \usepackage{etoolbox}
 \makeatletter
 \patchcmd\longtable{\par}{\if@noskipsec\mbox{}\fi\par}{}{}
 \makeatother
-% Allow footnotes in longtable head/foot
-\IfFileExists{footnotehyper.sty}{\usepackage{footnotehyper}}{\usepackage{footnote}}
-\makesavenoteenv{longtable}
 \usepackage{graphicx}
 \makeatletter
-\def\maxwidth{\ifdim\Gin@nat@width>\linewidth\linewidth\else\Gin@nat@width\fi}
-\def\maxheight{\ifdim\Gin@nat@height>\textheight\textheight\else\Gin@nat@height\fi}
-\makeatother
-% Scale images if necessary, so that they will not overflow the page
-% margins by default, and it is still possible to overwrite the defaults
-% using explicit options in \includegraphics[width, height, ...]{}
-\setkeys{Gin}{width=\maxwidth,height=\maxheight,keepaspectratio}
+\newsavebox\pandoc@box
+\newcommand*\pandocbounded[1]{% scales image to fit in text height/width
+  \sbox\pandoc@box{#1}%
+  \Gscale@div\@tempa{\textheight}{\dimexpr\ht\pandoc@box+\dp\pandoc@box\relax}%
+  \Gscale@div\@tempb{\linewidth}{\wd\pandoc@box}%
+  \ifdim\@tempb\p@<\@tempa\p@\let\@tempa\@tempb\fi% select the smaller of both
+  \ifdim\@tempa\p@<\p@\scalebox{\@tempa}{\usebox\pandoc@box}%
+  \else\usebox{\pandoc@box}%
+  \fi%
+}
 % Set default figure placement to htbp
-\makeatletter
 \def\fps@figure{htbp}
 \makeatother
-\setlength{\emergencystretch}{3em} % prevent overfull lines
-\providecommand{\tightlist}{%
-  \setlength{\itemsep}{0pt}\setlength{\parskip}{0pt}}
-\setcounter{secnumdepth}{5}
 % definitions for citeproc citations
 \NewDocumentCommand\citeproctext{}{}
 \NewDocumentCommand\citeproc{mm}{%
@@ -139,14 +138,16 @@
 \newcommand{\CSLRightInline}[1]{\parbox[t]{\linewidth - \csllabelwidth}{\strut#1\strut}}
 \newcommand{\CSLIndent}[1]{\hspace{\cslhangindent}#1}
 \ifLuaTeX
-\usepackage[bidi=basic]{babel}
+\usepackage[bidi=basic,shorthands=off]{babel}
 \else
-\usepackage[bidi=default]{babel}
+\usepackage[bidi=default,shorthands=off]{babel}
 \fi
-\babelprovide[main,import]{american}
-% get rid of language-specific shorthands (see #6817):
-\let\LanguageShortHands\languageshorthands
-\def\languageshorthands#1{}
+\ifLuaTeX
+  \usepackage{selnolig} % disable illegal ligatures
+\fi
+\setlength{\emergencystretch}{3em} % prevent overfull lines
+\providecommand{\tightlist}{%
+  \setlength{\itemsep}{0pt}\setlength{\parskip}{0pt}}
 \definecolor{NavyBlue}{HTML}{214E73}
 \usepackage{fancyhdr}
 \usepackage{fvextra}
@@ -172,12 +173,13 @@
 \apptocmd{\CSLReferences}{\setlength{\itemsep}{0.7\baselineskip}}{}{}
 \renewcommand{\CSLRightInline}[1]{\parbox[t]{\linewidth - \csllabelwidth}{\raggedright\strut#1\strut}}
 \setcounter{tocdepth}{2}
-\ifLuaTeX
-  \usepackage{selnolig}  % disable illegal ligatures
-\fi
 \usepackage{bookmark}
 \IfFileExists{xurl.sty}{\usepackage{xurl}}{} % add URL line breaks if available
 \urlstyle{same}
+% fallback for those not using the hyperref driver hyperxmp:
+\makeatletter
+\@ifundefined{xmpquote}{\newcommand{\xmpquote}[1]{#1}}{}
+\makeatother
 \hypersetup{
   pdftitle={What a Virtual Clock Must Preserve},
   pdfauthor={Angel J Santiago},
@@ -260,17 +262,19 @@ require a contract connecting three decisions:
   environment presents next.
 \end{enumerate}
 
-These decisions depend on an observation protocol: which operations
+Resource ownership cuts across all three decisions. Cancellation,
+suspension, closure, and reentrant source calls must keep scheduled work
+and its delivery resources consistent with the clock's lifecycle.
+
+These decisions also depend on an observation protocol: which operations
 consult a source, which may defer consultation, and what a sample makes
 persistent. Equal source trajectories need not produce equal admission
-histories when these protocols differ. Resource ownership cuts across
-all three decisions. Cancellation, suspension, closure, and reentrant
-source calls must keep scheduled work and its delivery resources
-consistent with the clock's lifecycle. We use \emph{virtual clock} in
-the testing-library sense of a controllable time service. Simulation
-research also distinguishes simulated, logical, and virtual event times;
-those terms carry meanings beyond this use
-{[}\citeproc{ref-goldsteintaxonomy2017}{1}{]}.
+histories when these protocols differ.
+
+We use \emph{virtual clock} in the testing-library sense of a
+controllable time service. Simulation research also distinguishes
+simulated, logical, and virtual event times; those terms carry meanings
+beyond this use {[}\citeproc{ref-goldsteintaxonomy2017}{1}{]}.
 
 apack-clock exposes these choices through a small JavaScript interface.
 Consumers receive time readings and scheduling operations; a separate
@@ -646,7 +650,11 @@ same sampled endpoints. A wall target of 125 is crossed at 25 in A and
 
 \begin{figure}
 \centering
-\includegraphics[width=0.95\textwidth,height=\textheight]{assets/indistinguishable-histories.pdf}
+\includegraphics[width=0.95\linewidth,height=\textheight,keepaspectratio,alt={Two
+constructed histories produce identical observed endpoints but reverse
+the historical order of a wall crossing and a duration threshold.
+Interior paths are not observed by the
+scheduler.}]{assets/indistinguishable-histories.pdf}
 \caption{Two constructed histories produce identical observed endpoints
 but reverse the historical order of a wall crossing and a duration
 threshold. Interior paths are not observed by the scheduler.}
@@ -681,9 +689,10 @@ owner suspends it, changes the raw wall from 0 to 200, resumes, and
 changes the wall back to 0 before allowing the queued turn to run. All
 quantities are small integers; rounding plays no part.
 
+{\def\LTcaptype{none} % do not increment counter
 \begin{longtable}[]{@{}
-  >{\raggedright\arraybackslash}p{(\columnwidth - 2\tabcolsep) * \real{0.5000}}
-  >{\raggedright\arraybackslash}p{(\columnwidth - 2\tabcolsep) * \real{0.5000}}@{}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 2\tabcolsep) * \real{0.5000}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 2\tabcolsep) * \real{0.5000}}@{}}
 \toprule\noalign{}
 \begin{minipage}[b]{\linewidth}\raggedright
 Resumption rule
@@ -699,6 +708,7 @@ deadline remains unresolved. \\
 Observe and admit reached targets during resumption & Resumption reads
 200; retained eligibility survives the correction to 0. \\
 \end{longtable}
+}
 
 Neither rule dispatches the callback inside \texttt{resume()}. The
 difference is when information enters the service and becomes
@@ -767,11 +777,12 @@ observes total virtual time, including suspended spans; it is not the
 active-time reading after a pause. Thus \(T\) may advance while
 \(\hat T\) and active time remain fixed.
 
+{\def\LTcaptype{none} % do not increment counter
 \begin{longtable}[]{@{}
-  >{\raggedright\arraybackslash}p{(\columnwidth - 6\tabcolsep) * \real{0.2500}}
-  >{\raggedright\arraybackslash}p{(\columnwidth - 6\tabcolsep) * \real{0.2500}}
-  >{\raggedright\arraybackslash}p{(\columnwidth - 6\tabcolsep) * \real{0.2500}}
-  >{\raggedright\arraybackslash}p{(\columnwidth - 6\tabcolsep) * \real{0.2500}}@{}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 6\tabcolsep) * \real{0.2500}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 6\tabcolsep) * \real{0.2500}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 6\tabcolsep) * \real{0.2500}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 6\tabcolsep) * \real{0.2500}}@{}}
 \toprule\noalign{}
 \begin{minipage}[b]{\linewidth}\raggedright
 Property
@@ -800,6 +811,7 @@ projection & Exact source adapter \\
 Scheduler heaps & One indexed heap & Two indexed heaps & Two indexed
 heaps \\
 \end{longtable}
+}
 
 Here \(\oplus\) denotes ordinary rounded Number addition. Public
 duration and deadline arguments remain Numbers in all profiles. The
@@ -907,7 +919,10 @@ public elapsed Number.
 
 \begin{figure}
 \centering
-\includegraphics[width=0.95\textwidth,height=\textheight]{assets/equal-observations.pdf}
+\includegraphics[width=0.95\linewidth,height=\textheight,keepaspectratio,alt={Two
+exact endpoints differ by one half-ULP at this magnitude while sharing a
+nearest-even observation. The wait is registered with the pre-rounded
+expression 0.1 + 0.2.}]{assets/equal-observations.pdf}
 \caption{Two exact endpoints differ by one half-ULP at this magnitude
 while sharing a nearest-even observation. The wait is registered with
 the pre-rounded expression 0.1 + 0.2.}
@@ -1514,10 +1529,11 @@ testing {[}\citeproc{ref-apacknumerical}{36}{]}.
 The studies retain different observations and impose different relations
 on them:
 
+{\def\LTcaptype{none} % do not increment counter
 \begin{longtable}[]{@{}
-  >{\raggedright\arraybackslash}p{(\columnwidth - 4\tabcolsep) * \real{0.0800}}
-  >{\raggedright\arraybackslash}p{(\columnwidth - 4\tabcolsep) * \real{0.4600}}
-  >{\raggedright\arraybackslash}p{(\columnwidth - 4\tabcolsep) * \real{0.4600}}@{}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.0800}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.4600}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.4600}}@{}}
 \toprule\noalign{}
 \begin{minipage}[b]{\linewidth}\raggedright
 Study
@@ -1553,6 +1569,7 @@ E & Callback identities and wall/active times, cancellation effects on
 the trace, and final logical cleanup & Agreement with the declarative
 model across five environments in the shared bounded fragment \\
 \end{longtable}
+}
 
 A1 normalizes fresh resource identities and the two authoritative reader
 paths; both paths enter the same exact controller. A2 excludes concrete
@@ -1585,9 +1602,10 @@ separate evidence.
 \subsection{Relational laws worth
 standardizing}\label{relational-laws-worth-standardizing}
 
+{\def\LTcaptype{none} % do not increment counter
 \begin{longtable}[]{@{}
-  >{\raggedright\arraybackslash}p{(\columnwidth - 2\tabcolsep) * \real{0.5000}}
-  >{\raggedright\arraybackslash}p{(\columnwidth - 2\tabcolsep) * \real{0.5000}}@{}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 2\tabcolsep) * \real{0.5000}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 2\tabcolsep) * \real{0.5000}}@{}}
 \toprule\noalign{}
 \begin{minipage}[b]{\linewidth}\raggedright
 Law
@@ -1621,6 +1639,7 @@ Conditional progress & Authoritative eligibility; continued fair
 servicing; finite callbacks, asynchronous work, and reconciliation; no
 cancellation, closure, or indefinite pause \\
 \end{longtable}
+}
 
 A \texttt{maxSteps} limit counts dispatched callbacks. It cannot preempt
 a callback that never returns, unbounded Promise activity, or every
@@ -1681,6 +1700,7 @@ arrives at active time 80 and wall time 10,580, from an initial wall
 value of 10,000. These cases use bounded integer times for which the
 three arithmetic contracts agree.
 
+{\def\LTcaptype{none} % do not increment counter
 \begin{longtable}[]{@{}lrr@{}}
 \toprule\noalign{}
 Representative controlled trace & Active ms & Observed wall ms \\
@@ -1694,6 +1714,7 @@ Start attempt 2 & 150 & 10,150 \\
 Deliver stale reply from attempt 1; ignore it & 160 & 10,160 \\
 Deliver attempt-2 reply; succeed and clean up & 175 & 10,175 \\
 \end{longtable}
+}
 
 \Needspace{16\baselineskip}
 
@@ -1701,10 +1722,11 @@ The orderings implementation supplies external reply, abort, and
 owner-lifecycle lanes {[}\citeproc{ref-apackorderings}{38}{]}. Complete
 enumeration covers four finite scenario models:
 
+{\def\LTcaptype{none} % do not increment counter
 \begin{longtable}[]{@{}
-  >{\raggedright\arraybackslash}p{(\columnwidth - 4\tabcolsep) * \real{0.3333}}
-  >{\raggedright\arraybackslash}p{(\columnwidth - 4\tabcolsep) * \real{0.3333}}
-  >{\raggedleft\arraybackslash}p{(\columnwidth - 4\tabcolsep) * \real{0.3333}}@{}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3333}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3333}}
+  >{\raggedleft\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3333}}@{}}
 \toprule\noalign{}
 \begin{minipage}[b]{\linewidth}\raggedright
 Model
@@ -1724,6 +1746,7 @@ O6 & Owner suspension and resumption interleaved with the O1
 interactions & 60 \\
 Total & Four finite models with the same two-attempt consumer & 112 \\
 \end{longtable}
+}
 
 All 112 schedules satisfy the application monitor and resource checks.
 Both pending consumer sleeps and
@@ -1860,6 +1883,7 @@ register a duration of 2 and a wall target of 1001.5, then drain. Adding
 empty deadlines at 1000.5 and 1001 changes both the meaningful callback
 order and the final wall reading:
 
+{\def\LTcaptype{none} % do not increment counter
 \begin{longtable}[]{@{}llr@{}}
 \toprule\noalign{}
 Revision and added work & Meaningful order & Final wall \\
@@ -1872,6 +1896,7 @@ Historical, two empty deadlines & deadline, duration & 1002.5 \\
 Baseline deadline profile, either case & deadline, duration & 1002 \\
 Baseline exact profile, either case & deadline, duration & 1002 \\
 \end{longtable}
+}
 
 When the deadline cancels the duration, the added work changes the
 historical duration-action count from one to zero. Both baseline
@@ -2041,7 +2066,12 @@ newly reached deadlines is therefore consequential in practice.
 
 \begin{figure}
 \centering
-\includegraphics[width=0.95\textwidth,height=\textheight]{assets/promotion-backlogs.pdf}
+\includegraphics[width=0.95\linewidth,height=\textheight,keepaspectratio,alt={Synchronous
+now() costs under full and small promotion backlogs. Points are medians
+of three process medians; vertical ranges show their minimum and
+maximum, not confidence intervals. Each process has five measurements
+after warmup. Both axes are logarithmic. Budgets were selected before
+collection.}]{assets/promotion-backlogs.pdf}
 \caption{Synchronous now() costs under full and small promotion
 backlogs. Points are medians of three process medians; vertical ranges
 show their minimum and maximum, not confidence intervals. Each process
@@ -2095,11 +2125,12 @@ coordinates.
 The table reports total times in milliseconds, summarized as the median
 of three process medians; the artifact retains their full ranges.
 
+{\def\LTcaptype{none} % do not increment counter
 \begin{longtable}[]{@{}
-  >{\raggedright\arraybackslash}p{(\columnwidth - 6\tabcolsep) * \real{0.5596}}
-  >{\raggedleft\arraybackslash}p{(\columnwidth - 6\tabcolsep) * \real{0.1468}}
-  >{\raggedleft\arraybackslash}p{(\columnwidth - 6\tabcolsep) * \real{0.1468}}
-  >{\raggedleft\arraybackslash}p{(\columnwidth - 6\tabcolsep) * \real{0.1468}}@{}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 6\tabcolsep) * \real{0.5596}}
+  >{\raggedleft\arraybackslash}p{(\linewidth - 6\tabcolsep) * \real{0.1468}}
+  >{\raggedleft\arraybackslash}p{(\linewidth - 6\tabcolsep) * \real{0.1468}}
+  >{\raggedleft\arraybackslash}p{(\linewidth - 6\tabcolsep) * \real{0.1468}}@{}}
 \toprule\noalign{}
 \begin{minipage}[b]{\linewidth}\raggedright
 Integrated workload
@@ -2123,6 +2154,7 @@ Drive 1,024 distinct fractional event times & 20.450 & 20.212 & 5.616 \\
 1,000 request timeouts; cancel 80\%; service remaining timeouts and
 retry backoffs & 0.594 & 0.675 & 1.465 \\
 \end{longtable}
+}
 
 Supplying precomputed exact embeddings of the same Number samples
 reduces the exact read interval from 32.507 to 24.375 ms. Embedding is
@@ -2359,9 +2391,10 @@ ledger}\label{reproducibility-and-evidence-ledger}
 \subsection{Source identities and study
 scope}\label{source-identities-and-study-scope}
 
+{\def\LTcaptype{none} % do not increment counter
 \begin{longtable}[]{@{}
-  >{\raggedright\arraybackslash}p{(\columnwidth - 2\tabcolsep) * \real{0.5000}}
-  >{\raggedright\arraybackslash}p{(\columnwidth - 2\tabcolsep) * \real{0.5000}}@{}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 2\tabcolsep) * \real{0.5000}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 2\tabcolsep) * \real{0.5000}}@{}}
 \toprule\noalign{}
 \begin{minipage}[b]{\linewidth}\raggedright
 Role
@@ -2391,6 +2424,7 @@ Historical reanchor witness &
 Sinon fake-timers 15.5.0 release &
 \texttt{98201ac58e7ee89b7d0bb2c6617c4ec711f64db9} \\
 \end{longtable}
+}
 
 The current clock tree is
 \texttt{5f8aa171cf7629c44ab5e3931097c628e67b75f1}. The original A--F
@@ -2413,9 +2447,10 @@ browser or mutation run.
 \subsection{Current functional
 evidence}\label{current-functional-evidence}
 
+{\def\LTcaptype{none} % do not increment counter
 \begin{longtable}[]{@{}
-  >{\raggedright\arraybackslash}p{(\columnwidth - 2\tabcolsep) * \real{0.5000}}
-  >{\raggedright\arraybackslash}p{(\columnwidth - 2\tabcolsep) * \real{0.5000}}@{}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 2\tabcolsep) * \real{0.5000}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 2\tabcolsep) * \real{0.5000}}@{}}
 \toprule\noalign{}
 \begin{minipage}[b]{\linewidth}\raggedright
 Evidence
@@ -2444,6 +2479,7 @@ specification tests; 15 focused controls \\
 D1 & 44 scenarios, 6,130 callbacks; peak one live timer and one queued
 turn \\
 \end{longtable}
+}
 
 R uses four servicing states, three wall histories, and two profiles
 under each policy. Raw monotonic time stays at zero; wall values are 0,
@@ -2482,13 +2518,14 @@ and mutation acceptance checks. Earlier 390- and 441-pass results belong
 to different revisions and test inventories; they are preserved as
 historical verification records, not treated as a change in coverage.
 
+{\def\LTcaptype{none} % do not increment counter
 \begin{longtable}[]{@{}
-  >{\raggedright\arraybackslash}p{(\columnwidth - 10\tabcolsep) * \real{0.1667}}
-  >{\raggedleft\arraybackslash}p{(\columnwidth - 10\tabcolsep) * \real{0.1667}}
-  >{\raggedleft\arraybackslash}p{(\columnwidth - 10\tabcolsep) * \real{0.1667}}
-  >{\raggedleft\arraybackslash}p{(\columnwidth - 10\tabcolsep) * \real{0.1667}}
-  >{\raggedleft\arraybackslash}p{(\columnwidth - 10\tabcolsep) * \real{0.1667}}
-  >{\raggedleft\arraybackslash}p{(\columnwidth - 10\tabcolsep) * \real{0.1667}}@{}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 10\tabcolsep) * \real{0.1667}}
+  >{\raggedleft\arraybackslash}p{(\linewidth - 10\tabcolsep) * \real{0.1667}}
+  >{\raggedleft\arraybackslash}p{(\linewidth - 10\tabcolsep) * \real{0.1667}}
+  >{\raggedleft\arraybackslash}p{(\linewidth - 10\tabcolsep) * \real{0.1667}}
+  >{\raggedleft\arraybackslash}p{(\linewidth - 10\tabcolsep) * \real{0.1667}}
+  >{\raggedleft\arraybackslash}p{(\linewidth - 10\tabcolsep) * \real{0.1667}}@{}}
 \toprule\noalign{}
 \begin{minipage}[b]{\linewidth}\raggedright
 Profile
@@ -2511,6 +2548,7 @@ Default & 427 & 89 & 3 & 519 & 99.42\% \\
 Deadline & 621 & 83 & 3 & 707 & 99.58\% \\
 Exact & 690 & 81 & 7 & 778 & 99.10\% \\
 \end{longtable}
+}
 
 All thirteen surviving mutations match unique source-bound ledger
 entries; all three acceptance gates pass. The audit checks recorded
@@ -2559,9 +2597,10 @@ temporary directories; it does not edit the production implementation.
 Reproducing D2/F requires the original baseline and a separate
 measurement window without concurrent mutation or research workloads.
 
+{\def\LTcaptype{none} % do not increment counter
 \begin{longtable}[]{@{}
-  >{\raggedright\arraybackslash}p{(\columnwidth - 2\tabcolsep) * \real{0.5000}}
-  >{\raggedright\arraybackslash}p{(\columnwidth - 2\tabcolsep) * \real{0.5000}}@{}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 2\tabcolsep) * \real{0.5000}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 2\tabcolsep) * \real{0.5000}}@{}}
 \toprule\noalign{}
 \begin{minipage}[b]{\linewidth}\raggedright
 Artifact
@@ -2592,6 +2631,7 @@ evidence \\
 \texttt{experiment-evidence-ledger.md} & Claim-by-claim methods,
 results, provenance, and limits \\
 \end{longtable}
+}
 
 Passing an expected-defect witness verifies its reproduction, not the
 old implementation. A remote job status is not a local rerun. A live
@@ -2661,7 +2701,7 @@ on a universal interpretation of decimal-looking literals.
 \section*{References}\label{references}
 \addcontentsline{toc}{section}{References}
 
-\phantomsection\label{refs}
+\protect\phantomsection\label{refs}
 \begin{CSLReferences}{0}{1}
 \bibitem[\citeproctext]{ref-goldsteintaxonomy2017}
 \CSLLeftMargin{{[}1{]} }%
@@ -2673,7 +2713,7 @@ representations. \emph{Symposium on theory of modeling and simulation},
 
 \bibitem[\citeproctext]{ref-apackclock}
 \CSLLeftMargin{{[}2{]} }%
-\CSLRightInline{apack-clock contributors. {apack-clock}: Three clock
+\CSLRightInline{{apack-clock contributors}. {apack-clock}: Three clock
 implementations, tests and build configuration. 2026.
 \url{https://github.com/spankyed/apack-clock/tree/82bd825ee63f9f72c7a0f692b3aab0563c77f481}.
 Current source revision 82bd825ee63f9f72c7a0f692b3aab0563c77f481;
@@ -2681,7 +2721,7 @@ earlier experimental revisions are identified separately in Appendix A.}
 
 \bibitem[\citeproctext]{ref-apackcontract}
 \CSLLeftMargin{{[}3{]} }%
-\CSLRightInline{apack-clock contributors. Temporal contract and
+\CSLRightInline{{apack-clock contributors}. Temporal contract and
 conformance profile. 2026.
 \url{https://github.com/spankyed/apack-clock/blob/82bd825ee63f9f72c7a0f692b3aab0563c77f481/docs/temporal-contract.md}.
 Temporal contract at revision 82bd825ee63f9f72c7a0f692b3aab0563c77f481,
@@ -2774,7 +2814,7 @@ Java SE 8 API specification; accessed 7 December 2026.}
 
 \bibitem[\citeproctext]{ref-libuvtimers}
 \CSLLeftMargin{{[}17{]} }%
-\CSLRightInline{libuv contributors. {uv\_timer\_t}: Timer handle.
+\CSLRightInline{{libuv contributors}. {uv\_timer\_t}: Timer handle.
 \url{https://docs.libuv.org/en/v1.x/timer.html}. Official v1.x
 documentation; accessed 7 December 2026.}
 
@@ -2804,7 +2844,7 @@ and process-jobs paths; asyncio.py run-in-event-loop and wakeup paths.}
 
 \bibitem[\citeproctext]{ref-libuvloop}
 \CSLLeftMargin{{[}21{]} }%
-\CSLRightInline{libuv contributors. {uv\_loop\_t}: Event loop.
+\CSLRightInline{{libuv contributors}. {uv\_loop\_t}: Event loop.
 \url{https://docs.libuv.org/en/v1.x/loop.html}. Official v1.x
 documentation; cached uv\_now and explicit uv\_update\_time.}
 
@@ -2817,7 +2857,7 @@ Linux man-pages 6.19; accessed 7 December 2026.}
 
 \bibitem[\citeproctext]{ref-systemd}
 \CSLLeftMargin{{[}23{]} }%
-\CSLRightInline{systemd contributors. {systemd.timer}: Timer unit
+\CSLRightInline{{systemd contributors}. {systemd.timer}: Timer unit
 configuration.
 \url{https://freedesktop.org/software/systemd/man/latest/systemd.timer.html}.
 Official documentation displaying systemd 262; accessed 7 December
@@ -2918,7 +2958,7 @@ Numerical Computation Guide.}
 
 \bibitem[\citeproctext]{ref-apacknumerical}
 \CSLLeftMargin{{[}36{]} }%
-\CSLRightInline{apack-clock contributors. Numerical conformance corpus
+\CSLRightInline{{apack-clock contributors}. Numerical conformance corpus
 and source-adapter tests. 2026.
 \url{https://github.com/spankyed/apack-clock/tree/82bd825ee63f9f72c7a0f692b3aab0563c77f481/tests}.
 Source revision 82bd825ee63f9f72c7a0f692b3aab0563c77f481; numerical
@@ -2932,15 +2972,15 @@ Official metric definitions and treatment of timeouts and errors.}
 
 \bibitem[\citeproctext]{ref-apackorderings}
 \CSLLeftMargin{{[}38{]} }%
-\CSLRightInline{apack-orderings contributors. {apack-orderings}: Source
-and documentation.
+\CSLRightInline{{apack-orderings contributors}. {apack-orderings}:
+Source and documentation.
 \url{https://github.com/spankyed/apack-orderings/tree/625ed74e77a7a8bb56bd87fdca8a1590a1be3f64}.
 Lifecycle-control and passing-run-observation feature revision
 625ed74e77a7a8bb56bd87fdca8a1590a1be3f64.}
 
 \bibitem[\citeproctext]{ref-apackmutation}
 \CSLLeftMargin{{[}39{]} }%
-\CSLRightInline{apack-clock contributors. Mutation acceptance gate and
+\CSLRightInline{{apack-clock contributors}. Mutation acceptance gate and
 equivalence ledger. 2026.
 \url{https://github.com/spankyed/apack-clock/blob/82bd825ee63f9f72c7a0f692b3aab0563c77f481/scripts/mutation-gate.mjs}.
 Source revision 82bd825ee63f9f72c7a0f692b3aab0563c77f481; accompanying
@@ -2963,14 +3003,14 @@ Release 15.5.0; revision 98201ac58e7ee89b7d0bb2c6617c4ec711f64db9.}
 
 \bibitem[\citeproctext]{ref-apackpr20}
 \CSLLeftMargin{{[}42{]} }%
-\CSLRightInline{apack-clock contributors. Pull request 20: Harden
+\CSLRightInline{{apack-clock contributors}. Pull request 20: Harden
 registration ownership, zero-span suspension identity, and the canonical
 contract. 2026. \url{https://github.com/spankyed/apack-clock/pull/20}.
 Merged as eaf482aba9478f06b5d1dfe776031f4682aa3807.}
 
 \bibitem[\citeproctext]{ref-apackverification}
 \CSLLeftMargin{{[}43{]} }%
-\CSLRightInline{apack-clock contributors. Continuous integration run
+\CSLRightInline{{apack-clock contributors}. Continuous integration run
 48222415179. 2026.
 \url{https://github.com/spankyed/apack-clock/actions/runs/48222415179}.
 Recorded head 14cfc5c0f04cff65029e3025b6400da8eb133dba; completed jobs
