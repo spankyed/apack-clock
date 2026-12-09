@@ -152,7 +152,7 @@ Deadline-clock contract summary (see [docs/temporal-contract.md](docs/temporal-c
   - If `projected > clear`, it keeps its registration ticket `order` (preserving ask-time tie-breaking with waits due at the same active moment).
   - If `projected <= clear`, it is clamped to `due = clear` and reassigned a fresh monotonically increasing `order` in wall-target order so it runs behind entries already assigned `clear` and in target-time order among clamped deadlines.
 - **Cancellation & no-op invariance qualifications:** Cancelling a wait or an unreached deadline before observation leaves no state behind. Note that calling `until()` itself observes `wall()` (updating `said` and promoting any deadlines reached at that observation), so adding or removing a wall-observing `until()` can legitimately advance observation boundaries when wall time has jumped between observations.
-- **Suspension & complexity:** Active-time accounting on `suspend()`/`resume()` is `O(1)` (`Math.min(activeBase + (raw - resumeAnchor), raw)`), plus `O(k log n)` synchronous promotion on `resume()` when `k` wall deadlines became eligible during the suspended span.
+- **Suspension, resumption observation, & complexity:** Active-time accounting on `suspend()`/`resume()` is `O(1)` (`Math.min(activeBase + (raw - resumeAnchor), raw)` on `deadline-clock`; exact `BigInt` addition on `exact-clock`), plus `O(k log n)` synchronous promotion when `k` wall deadlines become eligible. Across both `@apackdev/clock/deadline-clock` and `@apackdev/clock/exact-clock`, when an open controller actually resumes with unresolved wall deadlines, it observes wall time and admits deadlines reached by that observation before returning, even when a turn is queued or a callback is running. Callback dispatch remains deferred.
 - **Timer stability:** At most one underlying timer is armed for the controlling queue (`heap` or `deadlines`), tracking its remaining span so later non-head insertions in either queue do not churn the armed timer.
 - **Errors:** `until(time, run)` throws `RangeError` for non-finite `time` or when `wall()` has never returned a finite reading yet, and throws `ClockClosedError` once closed.
 
@@ -177,8 +177,7 @@ boundaries.
   create precision or historical information absent from a source.
 - **Observation vs. eligibility:** `clock.monotonic()` returns a nearest-even `Number` projection for observation;
   duration eligibility uses the underlying exact coordinate.
-- **Wall-deadline arbitration:** Promoted wall deadlines compute `at - (saidExact - target)` exactly from observed
-  samples (an exact arbitration policy over observations; it does not recover unobserved historical wall crossings).
+- **Wall-deadline arbitration & resumption:** Shares `@apackdev/clock/deadline-clock`'s unconditional wall observation on `resume()` when unresolved wall deadlines exist (with callback dispatch remaining deferred), and computes `at - (saidExact - target)` exactly from observed samples (an exact arbitration policy over observations; it does not recover unobserved historical wall crossings).
 - **Status:** Experimental reference implementation; the full-width `BigInt` internal representation carries higher CPU
   and pending-entry memory overhead than the `Number`-based `@apackdev/clock` and `@apackdev/clock/deadline-clock`
   variants.

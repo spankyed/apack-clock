@@ -1536,6 +1536,39 @@ describe('a deadline and suspending the count', () => {
     at.wake()
     expect(ran).toEqual(['d'])
   })
+
+  it('observes wall and admits reached deadlines on resume() even when a live or cancelled turn is already queued', () => {
+    // 1. Dead turn left behind by a cancelled after(0): resume() still observes wall=200 and admits until(100).
+    const deadTurn = made()
+    deadTurn.at.wall = 0
+    deadTurn.clock.until(100, deadTurn.note('d'))
+    const cancelW = deadTurn.clock.after(0, deadTurn.note('w'))
+    cancelW()
+    deadTurn.controller.suspend()
+    deadTurn.at.wall = 200
+    deadTurn.controller.resume()
+    deadTurn.at.wall = 0
+    expect(deadTurn.at.turns).toBe(1)
+    deadTurn.at.settle()
+    expect(deadTurn.ran).toEqual(['d'])
+    expect(deadTurn.clock.now()).toBe(200)
+    expect(deadTurn.controller.waiting()).toBe(0)
+
+    // 2. Live after(0) turn queued: resume() observes wall=200, queues no duplicate turn, and orders w before clamped d.
+    const liveTurn = made()
+    liveTurn.at.wall = 0
+    liveTurn.clock.until(100, liveTurn.note('d'))
+    liveTurn.clock.after(0, liveTurn.note('w'))
+    liveTurn.controller.suspend()
+    liveTurn.at.wall = 200
+    liveTurn.controller.resume()
+    liveTurn.at.wall = 0
+    expect(liveTurn.at.turns).toBe(1)
+    liveTurn.at.settle()
+    expect(liveTurn.ran).toEqual(['w', 'd'])
+    expect(liveTurn.clock.now()).toBe(200)
+    expect(liveTurn.controller.waiting()).toBe(0)
+  })
 })
 
 describe('a deadline and closing', () => {
