@@ -85,7 +85,7 @@ Independent research runs used Linux x64, Node v24.22.3 / V8 `13.6.233.17-node.6
 - **Method:** 4 servicing states × 3 wall histories × 2 deadline-capable profiles × 2 revisions differing only in production `resume()` (`22c5e83` vs `82bd825`) = **24 pairs, 48 executions**, with passive source loggers and post-outcome wall probes.
 - **Result:** All 48 executions satisfy their respective declared contracts. `18/24` pairs differ in source-read traces and `6/24` differ in deadline admission (transient wall crossings in live-turn, cancelled-turn, and running-callback states in both profiles); `12/24` differ in reads without changing finite outcomes. Independent rerun reproduces results byte-for-byte; separate audit validates `1,854` recorded events.
 - **Scope limit:** Controlled small-integer passive-source traces; does not claim universal preference for immediate observation, real-OS jitter behavior, or browser performance.
-- **Runners & archive:** [`experiments/scripts/r-resumption-observations.mjs`](experiments/scripts/r-resumption-observations.mjs); archive `evidence/R/` and `research/v3.5-audits/resumption-study-audit.json`.
+- **Runners & archive:** [`experiments/scripts/r-resumption-observations.mjs`](experiments/scripts/r-resumption-observations.mjs); archive `evidence/R/` and `research/v3.5-audits/resumption-study-audit.json` *(primary `results.json` / `summary.json` remain byte-identical to `evidence/R/`; see the post-v3.5 admission-order supplement below)*.
 
 ## S and maintained numerical conformance
 
@@ -127,3 +127,14 @@ Local macOS arm64 / Node `v24.16.0` commands and results on the corrected PR #33
 | Default (`clock`) | 423 | 89 | 3/3 (3 survived) | 0 | 515 | 99.42% | PASSED |
 | Deadline (`deadline-clock`) | 619 | 94 | 3/3 (3 survived) | 0 | 716 | 99.58% | PASSED |
 | Exact (`exact-clock`) | 701 | 79 | 7/7 (7 survived) | 0 | 787 | 99.11% | PASSED |
+
+---
+
+## Post-v3.5 Study R admission-order supplement ([PR #35](https://github.com/spankyed/apack-clock/pull/35))
+
+The frozen v3.5 Study R (`48` executions, `24` pairs in `evidence/R/`) checks `resumeWallReads.length > 0` in its `checkpointCalibration` monitor and does not register a post-`resume()` competitor, so a hypothetical controller that reads and retains wall time during `resume()` while deferring deadline promotion until later servicing would pass the primary matrix. To close that test-scope gap without altering the frozen `report-v3.5` archive or manuscript:
+
+- [`experiments/scripts/r-resumption-observations.mjs`](experiments/scripts/r-resumption-observations.mjs) preserves the primary 48-execution `results.json` and `summary.json` byte-for-byte identical to `evidence/R/` (`SHA-256` `f8ecd71793a88f090984847121c3d86dd53e5a844a270dd3fde0ba7da16ce823` and `71e37b9195973ce05b0901cb40bc5d602071af3b39a9605fea0b759639548880`) and additionally writes `admission-order-results.json` and `admission-order-summary.json` (all four output hashes recorded in `manifest.json`).
+- **Companion matrix (`22c5e83` vs `82bd825`):** `2` deadline-capable profiles × `4` servicing states × `4` wall histories (`below-target`, `persistent-crossing`, `transient-crossing`, and `post-return-crossing` negative control) × `2` policies = **`32` pairs / `64` executions**, registering `after(0, 'post-wait')` immediately after `resume()` returns (after the `wall-after-resume` transition).
+- **Results:** `24/32` pairs differ in source-read traces and `12/32` pairs differ in outcomes (`6` non-idle `transient-crossing` pairs where `before` drops deadline admission, plus `6` non-idle `persistent-crossing` pairs where `after` dispatches `'deadline'` ahead of `'post-wait'` while `before` reverses the order to `'post-wait'` ahead of `'deadline'`). Peak live timers `1`, peak queued turns `1`, final resources `0`.
+- **Strengthened `checkpointCalibration` (`admission-order-summary.json`):** Requires both `resumeWallReads.length > 0` and pre-return FIFO deadline admission ahead of `'post-wait'` on crossing histories (`persistent-crossing`, `transient-crossing`), plus `'post-wait'` ahead of `'deadline'` on the `post-return-crossing` negative control. Result: `32/32` `after` traces pass (`16/16` crossing traces in pre-return order; `0` rejected), `8/32` `before` traces pass (`idle` only; `24/32` rejected, including `12/16` crossing traces missing or delaying admission), and `16/16` `post-return-crossing` controls dispatch `'post-wait'` first. Verified against a deliberate `read()`-without-promotion mutant when `turning || running`: the primary 48-execution Study R passed, while the companion supplement rejected it on callback order (`['wait', 'post-wait', 'deadline']` vs `['wait', 'deadline', 'post-wait']`).

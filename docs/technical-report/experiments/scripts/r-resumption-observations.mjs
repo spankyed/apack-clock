@@ -27,6 +27,7 @@ const revisions = {
 };
 const services = ['idle', 'live-turn', 'cancelled-turn', 'running-callback'];
 const histories = ['below-target', 'persistent-crossing', 'transient-crossing'];
+const admissionHistories = ['below-target', 'persistent-crossing', 'transient-crossing', 'post-return-crossing'];
 const profiles = ['deadline-clock', 'exact-clock'];
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
@@ -45,8 +46,8 @@ function checkedGitIdentity(root, expected) {
   }
 }
 
-function executeCase(ClockController, policy, profile, service, history) {
-  const id = `${profile}/${service}/${history}/${policy}`;
+function executeCase(ClockController, policy, profile, service, history, { withPostWait = false } = {}) {
+  const id = `${profile}/${service}/${history}/${policy}${withPostWait ? '/post-wait' : ''}`;
   const trace = [];
   const callbacks = [];
   const actions = [];
@@ -118,7 +119,8 @@ function executeCase(ClockController, policy, profile, service, history) {
 
     api('suspend', () => host.suspend());
     assert.equal(timers.size, 0, `${id}: suspension retained a live timer`);
-    const peakWall = history === 'below-target' ? 50 : 200;
+    const peakWall = history === 'below-target' || history === 'post-return-crossing' ? 50 : 200;
+    const afterWall = history === 'transient-crossing' ? 0 : history === 'post-return-crossing' ? 200 : peakWall;
     setWall(peakWall, 'wall-before-resume');
     const start = trace.length;
     const callbackCountBefore = callbacks.length;
@@ -132,6 +134,10 @@ function executeCase(ClockController, policy, profile, service, history) {
     for (const e of wallReads) assert.equal(e.value, peakWall);
     assert.equal(callbacks.length, callbackCountBefore, `${id}: callback ran during resume`);
     assert.equal(host.waiting(), expectedWaiting, `${id}: resumption changed entry count before dispatch`);
+    const expectedTurnsAtReturn = service === 'running-callback' ? 0 : (service === 'idle' ? (peakWall >= 100 ? 1 : 0) : 1);
+    const expectedTimersAtReturn = service === 'idle' && peakWall < 100 ? 1 : 0;
+    assert.equal(turns.length, expectedTurnsAtReturn, `${id}: unexpected queued turn count at resume return`);
+    assert.equal(timers.size, expectedTimersAtReturn, `${id}: unexpected live timer count at resume return`);
     checkpoint = {
       resumeWallReads: wallReads.map(({ sequence, value, phase }) => ({ sequence, value, phase })),
       callbackIdsBeforeReturn: [...callbacks],
@@ -141,7 +147,12 @@ function executeCase(ClockController, policy, profile, service, history) {
       queuedTurnsAtReturn: turns.length,
       insideRunningCallback: callbackDepth === 1,
     };
-    setWall(history === 'transient-crossing' ? 0 : peakWall, 'wall-after-resume');
+    setWall(afterWall, 'wall-after-resume');
+    if (withPostWait) {
+      api('register-post-wait', () => host.clock.after(0, callback('post-wait')));
+      assert.equal(callbacks.length, callbackCountBefore, `${id}: callback ran during post-resume registration`);
+      assert.equal(host.waiting(), expectedWaiting + 1, `${id}: post-resume registration did not add one waiting entry`);
+    }
   };
 
   const deliverOpportunity = (ordinal) => withPhase(`delivery-${ordinal}`, () => {
@@ -203,10 +214,21 @@ function executeCase(ClockController, policy, profile, service, history) {
     for (let ordinal = 1; ordinal <= 4; ordinal++) deliverOpportunity(ordinal);
     assert.equal(turns.length, 0, `${id}: fixed delivery horizon was insufficient`);
 
-    const expectsDeadline = history === 'persistent-crossing'
-      || (history === 'transient-crossing' && (policy === 'after' || service === 'idle'));
+    const expectsPreReturnAdmission = (history === 'persistent-crossing' || history === 'transient-crossing')
+      && (policy === 'after' || service === 'idle');
+    const expectsDeferredAdmission = history === 'post-return-crossing'
+      || (history === 'persistent-crossing' && !expectsPreReturnAdmission);
+    const expectsDeadline = expectsPreReturnAdmission || expectsDeferredAdmission;
     const expectedCallbacks = service === 'live-turn' || service === 'running-callback' ? ['wait'] : [];
-    if (expectsDeadline) expectedCallbacks.push('deadline');
+    if (withPostWait) {
+      if (expectsPreReturnAdmission) expectedCallbacks.push('deadline', 'post-wait');
+      else {
+        expectedCallbacks.push('post-wait');
+        if (expectsDeferredAdmission) expectedCallbacks.push('deadline');
+      }
+    } else if (expectsDeadline) {
+      expectedCallbacks.push('deadline');
+    }
     assert.deepEqual(callbacks, expectedCallbacks, `${id}: callback outcome mismatch`);
     assert.equal(host.waiting(), expectsDeadline ? 0 : 1);
     assert.equal(timers.size, expectsDeadline ? 0 : 1);
@@ -339,8 +361,134 @@ const summary = {
 };
 const results = { schemaVersion: 1, study: 'resumption-observation-policy', summary, pairs, executions };
 const resultsText = `${JSON.stringify(results, null, 2)}\n`;
+const summaryText = `${JSON.stringify(summary, null, 2)}\n`;
 await writeFile(join(out, 'results.json'), resultsText);
-await writeFile(join(out, 'summary.json'), `${JSON.stringify(summary, null, 2)}\n`);
+await writeFile(join(out, 'summary.json'), summaryText);
+
+// Companion post-v3.5 admission-order supplement: keeps the 48-execution primary
+// matrix and its results.json / summary.json outputs intact, while adding an
+// immediate post-resume() after(0, 'post-wait') competitor across four wall
+// histories (including a post-return-crossing negative control) so checkpoint
+// calibration tests both reading wall time AND admitting reached deadlines
+// before resume() returns.
+const admissionExecutions = [];
+const admissionPairs = [];
+for (const profile of profiles) {
+  for (const service of services) {
+    for (const history of admissionHistories) {
+      const before = executeCase(controllers.before[profile], 'before', profile, service, history, { withPostWait: true });
+      const after = executeCase(controllers.after[profile], 'after', profile, service, history, { withPostWait: true });
+      assert.deepEqual(before.sourceActions, after.sourceActions,
+        `${profile}/${service}/${history}/post-wait: externally prescribed calls or source changes differ`);
+      admissionExecutions.push(before, after);
+      const outcomeEqual = JSON.stringify(before.outcome) === JSON.stringify(after.outcome);
+      const sourceReadTraceEqual = JSON.stringify(before.sourceTraceAtDiscrimination) === JSON.stringify(after.sourceTraceAtDiscrimination);
+      const expectedDifference = (history === 'transient-crossing' || history === 'persistent-crossing') && service !== 'idle';
+      assert.equal(!outcomeEqual, expectedDifference);
+      admissionPairs.push({
+        id: `${profile}/${service}/${history}`, profile, service, history,
+        before: before.id, after: after.id,
+        samePrescribedActionsAndSourceChanges: true,
+        sourceReadTraceEqual,
+        outcomeEqual,
+        beforeCallbacks: before.outcome.callbackIds,
+        afterCallbacks: after.outcome.callbackIds,
+        beforeWaiting: before.outcome.waiting,
+        afterWaiting: after.outcome.waiting,
+        beforeWall: before.outcome.publicWallAfterOutcome,
+        afterWall: after.outcome.publicWallAfterOutcome,
+      });
+    }
+  }
+}
+assert.equal(admissionExecutions.length, 64);
+assert.equal(admissionPairs.length, 32);
+assert.equal(admissionPairs.filter((p) => !p.outcomeEqual).length, 12);
+assert.equal(admissionPairs.filter((p) => !p.sourceReadTraceEqual).length, 24);
+
+const isCrossingHistory = (h) => h === 'persistent-crossing' || h === 'transient-crossing';
+const hasCrossingPreReturnAdmission = (e) => {
+  const deadlineIdx = e.outcome.callbackIds.indexOf('deadline');
+  const postWaitIdx = e.outcome.callbackIds.indexOf('post-wait');
+  return deadlineIdx !== -1 && postWaitIdx !== -1 && deadlineIdx < postWaitIdx;
+};
+const satisfiesReadAndAdmitCheckpoint = (e) => {
+  const reads = e.checkpoint.resumeWallReads;
+  if (reads.length === 0) return false;
+  if (e.checkpoint.callbackIdsBeforeReturn.length !== (e.service === 'running-callback' ? 1 : 0)) return false;
+  const deadlineIdx = e.outcome.callbackIds.indexOf('deadline');
+  const postWaitIdx = e.outcome.callbackIds.indexOf('post-wait');
+  if (isCrossingHistory(e.history)) {
+    return reads.some((r) => r.value >= e.target) && deadlineIdx !== -1 && postWaitIdx !== -1 && deadlineIdx < postWaitIdx && e.outcome.waiting === 0;
+  }
+  if (e.history === 'post-return-crossing') {
+    return reads.every((r) => r.value < e.target) && postWaitIdx !== -1 && deadlineIdx !== -1 && postWaitIdx < deadlineIdx && e.outcome.waiting === 0;
+  }
+  if (e.history === 'below-target') {
+    return reads.every((r) => r.value < e.target) && deadlineIdx === -1 && postWaitIdx !== -1 && e.outcome.waiting === 1;
+  }
+  return false;
+};
+
+const admissionCheckpointCalibration = {
+  beforeTracesSatisfyingReadAndAdmitCheckpoint: admissionExecutions.filter((e) => e.policy === 'before' && satisfiesReadAndAdmitCheckpoint(e)).length,
+  beforeTracesRejectedByReadAndAdmitCheckpoint: admissionExecutions.filter((e) => e.policy === 'before' && !satisfiesReadAndAdmitCheckpoint(e)).length,
+  afterTracesSatisfyingReadAndAdmitCheckpoint: admissionExecutions.filter((e) => e.policy === 'after' && satisfiesReadAndAdmitCheckpoint(e)).length,
+  afterTracesRejectedByReadAndAdmitCheckpoint: admissionExecutions.filter((e) => e.policy === 'after' && !satisfiesReadAndAdmitCheckpoint(e)).length,
+  beforeCrossingTracesWithPreReturnAdmissionOrder: admissionExecutions.filter((e) => e.policy === 'before' && isCrossingHistory(e.history) && hasCrossingPreReturnAdmission(e)).length,
+  beforeCrossingTracesMissingOrDelayedAdmission: admissionExecutions.filter((e) => e.policy === 'before' && isCrossingHistory(e.history) && !hasCrossingPreReturnAdmission(e)).length,
+  afterCrossingTracesWithPreReturnAdmissionOrder: admissionExecutions.filter((e) => e.policy === 'after' && isCrossingHistory(e.history) && hasCrossingPreReturnAdmission(e)).length,
+  afterCrossingTracesMissingOrDelayedAdmission: admissionExecutions.filter((e) => e.policy === 'after' && isCrossingHistory(e.history) && !hasCrossingPreReturnAdmission(e)).length,
+  postReturnCrossingControlsWithPostWaitFirst: admissionExecutions.filter((e) => {
+    if (e.history !== 'post-return-crossing') return false;
+    const deadlineIdx = e.outcome.callbackIds.indexOf('deadline');
+    const postWaitIdx = e.outcome.callbackIds.indexOf('post-wait');
+    return postWaitIdx !== -1 && deadlineIdx !== -1 && postWaitIdx < deadlineIdx;
+  }).length,
+};
+assert.deepEqual(admissionCheckpointCalibration, {
+  beforeTracesSatisfyingReadAndAdmitCheckpoint: 8,
+  beforeTracesRejectedByReadAndAdmitCheckpoint: 24,
+  afterTracesSatisfyingReadAndAdmitCheckpoint: 32,
+  afterTracesRejectedByReadAndAdmitCheckpoint: 0,
+  beforeCrossingTracesWithPreReturnAdmissionOrder: 4,
+  beforeCrossingTracesMissingOrDelayedAdmission: 12,
+  afterCrossingTracesWithPreReturnAdmissionOrder: 16,
+  afterCrossingTracesMissingOrDelayedAdmission: 0,
+  postReturnCrossingControlsWithPostWaitFirst: 16,
+});
+
+const admissionOrderSummary = {
+  executions: admissionExecutions.length,
+  pairedCases: admissionPairs.length,
+  profiles,
+  serviceStates: services,
+  wallHistories: admissionHistories,
+  allExecutionAssertionsPassed: true,
+  pairsWithDifferentSourceReadTraces: admissionPairs.filter((p) => !p.sourceReadTraceEqual).length,
+  pairsWithDifferentOutcomes: admissionPairs.filter((p) => !p.outcomeEqual).length,
+  differingPairs: admissionPairs.filter((p) => !p.outcomeEqual).map((p) => p.id),
+  deadlineCallbacks: admissionExecutions.reduce((n, e) => n + Number(e.outcome.callbackIds.includes('deadline')), 0),
+  postWaitCallbacks: admissionExecutions.reduce((n, e) => n + Number(e.outcome.callbackIds.includes('post-wait')), 0),
+  durationCallbacks: admissionExecutions.reduce((n, e) => n + Number(e.outcome.callbackIds.includes('wait')), 0),
+  pendingDeadlinesAtFixedHorizon: admissionExecutions.reduce((n, e) => n + e.outcome.waiting, 0),
+  maximumLiveTimers: Math.max(...admissionExecutions.map((e) => e.resources.peakLiveTimers)),
+  maximumQueuedTurns: Math.max(...admissionExecutions.map((e) => e.resources.peakQueuedTurns)),
+  allResourcesRetiredAfterClose: admissionExecutions.every((e) => e.resources.finalWaiting === 0 && e.resources.finalLiveTimers === 0 && e.resources.finalQueuedTurns === 0),
+  checkpointCalibration: admissionCheckpointCalibration,
+};
+const admissionOrderResults = {
+  schemaVersion: 1,
+  study: 'resumption-admission-order-supplement',
+  summary: admissionOrderSummary,
+  pairs: admissionPairs,
+  executions: admissionExecutions,
+};
+const admissionResultsText = `${JSON.stringify(admissionOrderResults, null, 2)}\n`;
+const admissionSummaryText = `${JSON.stringify(admissionOrderSummary, null, 2)}\n`;
+await writeFile(join(out, 'admission-order-results.json'), admissionResultsText);
+await writeFile(join(out, 'admission-order-summary.json'), admissionSummaryText);
+
 const scriptPath = new URL(import.meta.url);
 const scriptBytes = await readFile(scriptPath);
 const manifest = {
@@ -352,7 +500,12 @@ const manifest = {
   commandTemplate: 'node experiments/scripts/r-resumption-observations.mjs BEFORE_CHECKOUT AFTER_CHECKOUT OUTPUT_DIRECTORY',
   invocation: { cwd: process.cwd(), argv: process.argv },
   script: { path: 'experiments/scripts/r-resumption-observations.mjs', sha256: hash(scriptBytes) },
-  outputs: { 'results.json': { sha256: hash(resultsText) }, 'summary.json': { sha256: hash(`${JSON.stringify(summary, null, 2)}\n`) } },
+  outputs: {
+    'results.json': { sha256: hash(resultsText) },
+    'summary.json': { sha256: hash(summaryText) },
+    'admission-order-results.json': { sha256: hash(admissionResultsText) },
+    'admission-order-summary.json': { sha256: hash(admissionSummaryText) },
+  },
   design: {
     profileCount: 2, serviceStateCount: 4, wallHistoryCount: 3, policyCount: 2,
     uniquePairedCases: 24, primaryExecutions: 48,
@@ -361,16 +514,22 @@ const manifest = {
     delivery: 'fixed deferred turn opportunities; no source advancement and no timer delivery',
     observer: 'passive source-reader event recording; one public now() probe only after outcome discrimination',
     calibration: 'stronger checkpoint monitor applied to recorded traces; no added execution count',
+    admissionOrderSupplement: {
+      profileCount: 2, serviceStateCount: 4, wallHistoryCount: 4, policyCount: 2,
+      uniquePairedCases: 32, companionExecutions: 64,
+      probe: 'immediate post-resume() after(0, "post-wait") competitor after wall-after-resume transition',
+      calibration: 'requires both resume() wall observation and pre-return FIFO deadline admission ahead of post-wait on crossing histories, with post-return-crossing as a negative control',
+    },
   },
   limitations: [
     'Finite deterministic cases; not exhaustive over source histories, callbacks, or controller states.',
     'Both revisions are the same library lineage; this is an isolated policy comparison, not independent-implementation replication.',
     'No promises, native host jitter, browser runtime, non-finite source samples, source-hook reentry, or positive suspended duration are exercised by this study.',
     'At-most-one resource observations concern injected live timer handles and queued turn wrappers within these fixtures.',
-    'Deadline admission is established through passive reaching observations and subsequent public behavior; private heap membership is not inspected.',
+    'Primary 48-execution traces establish reaching observations and subsequent dispatch without adding a post-resume registration (matching the frozen v3.5 archive); the companion 64-execution admission-order supplement establishes pre-return admission via black-box FIFO ordering against an immediate post-resume after(0) competitor. Private heap membership is not inspected directly.',
     'The exact resume read count is asserted only for these side-effect-free source fixtures, not as a global production guarantee.',
     'Neither observation policy reconstructs unobserved wall history or guarantees physical accuracy.',
   ],
 };
 await writeFile(join(out, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
-console.log(JSON.stringify(summary, null, 2));
+console.log(JSON.stringify({ ...summary, admissionOrderSupplement: admissionOrderSummary }, null, 2));

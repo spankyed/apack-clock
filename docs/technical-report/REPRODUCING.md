@@ -63,7 +63,7 @@ node docs/technical-report/experiments/scripts/r-resumption-observations.mjs \
   docs/technical-report/experiments/results/R
 ```
 
-Runs 24 paired cases (4 servicing states × 3 wall histories × 2 deadline-capable profiles × 2 policies = 48 executions) with passive source readers and post-outcome wall probes.
+Runs the frozen v3.5 primary matrix (24 paired cases: 4 servicing states × 3 wall histories × 2 deadline-capable profiles × 2 policies = 48 executions) writing `results.json` and `summary.json` byte-for-byte identical to `evidence/R/`, plus the post-v3.5 companion admission-order supplement (32 paired cases / 64 executions adding `post-return-crossing` and an immediate post-`resume()` `after(0, 'post-wait')` competitor to test both wall observation and pre-return FIFO deadline admission) writing `admission-order-results.json` and `admission-order-summary.json`. All four output checksums are recorded in `manifest.json`.
 
 ## 4. Auditing the v3.5 reproducibility archive
 
