@@ -413,13 +413,20 @@ const hasCrossingPreReturnAdmission = (e) => {
   return deadlineIdx !== -1 && postWaitIdx !== -1 && deadlineIdx < postWaitIdx;
 };
 const satisfiesReadAndAdmitCheckpoint = (e) => {
-  if (e.checkpoint.resumeWallReads.length === 0) return false;
+  const reads = e.checkpoint.resumeWallReads;
+  if (reads.length === 0) return false;
   if (e.checkpoint.callbackIdsBeforeReturn.length !== (e.service === 'running-callback' ? 1 : 0)) return false;
   const deadlineIdx = e.outcome.callbackIds.indexOf('deadline');
   const postWaitIdx = e.outcome.callbackIds.indexOf('post-wait');
-  if (isCrossingHistory(e.history)) return deadlineIdx !== -1 && postWaitIdx !== -1 && deadlineIdx < postWaitIdx && e.outcome.waiting === 0;
-  if (e.history === 'post-return-crossing') return postWaitIdx !== -1 && deadlineIdx !== -1 && postWaitIdx < deadlineIdx && e.outcome.waiting === 0;
-  if (e.history === 'below-target') return deadlineIdx === -1 && postWaitIdx !== -1 && e.outcome.waiting === 1;
+  if (isCrossingHistory(e.history)) {
+    return reads.some((r) => r.value >= e.target) && deadlineIdx !== -1 && postWaitIdx !== -1 && deadlineIdx < postWaitIdx && e.outcome.waiting === 0;
+  }
+  if (e.history === 'post-return-crossing') {
+    return reads.every((r) => r.value < e.target) && postWaitIdx !== -1 && deadlineIdx !== -1 && postWaitIdx < deadlineIdx && e.outcome.waiting === 0;
+  }
+  if (e.history === 'below-target') {
+    return reads.every((r) => r.value < e.target) && deadlineIdx === -1 && postWaitIdx !== -1 && e.outcome.waiting === 1;
+  }
   return false;
 };
 
@@ -431,6 +438,7 @@ const admissionCheckpointCalibration = {
   beforeCrossingTracesWithPreReturnAdmissionOrder: admissionExecutions.filter((e) => e.policy === 'before' && isCrossingHistory(e.history) && hasCrossingPreReturnAdmission(e)).length,
   beforeCrossingTracesMissingOrDelayedAdmission: admissionExecutions.filter((e) => e.policy === 'before' && isCrossingHistory(e.history) && !hasCrossingPreReturnAdmission(e)).length,
   afterCrossingTracesWithPreReturnAdmissionOrder: admissionExecutions.filter((e) => e.policy === 'after' && isCrossingHistory(e.history) && hasCrossingPreReturnAdmission(e)).length,
+  afterCrossingTracesMissingOrDelayedAdmission: admissionExecutions.filter((e) => e.policy === 'after' && isCrossingHistory(e.history) && !hasCrossingPreReturnAdmission(e)).length,
   postReturnCrossingControlsWithPostWaitFirst: admissionExecutions.filter((e) => {
     if (e.history !== 'post-return-crossing') return false;
     const deadlineIdx = e.outcome.callbackIds.indexOf('deadline');
@@ -446,6 +454,7 @@ assert.deepEqual(admissionCheckpointCalibration, {
   beforeCrossingTracesWithPreReturnAdmissionOrder: 4,
   beforeCrossingTracesMissingOrDelayedAdmission: 12,
   afterCrossingTracesWithPreReturnAdmissionOrder: 16,
+  afterCrossingTracesMissingOrDelayedAdmission: 0,
   postReturnCrossingControlsWithPostWaitFirst: 16,
 });
 
