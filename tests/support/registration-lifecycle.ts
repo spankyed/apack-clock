@@ -1172,6 +1172,8 @@ export const defineDeadlineRegistrationLifecycleTests = (
         })
 
         const pulse = () => {
+          expect(turns.length).toBe(service === 'live-turn' || service === 'cancelled-turn' ? 1 : 0)
+          expect(liveTimers).toBe(service === 'idle' ? 1 : 0)
           host.suspend()
           expect(liveTimers).toBe(0)
           wall = wallOnResume
@@ -1211,7 +1213,8 @@ export const defineDeadlineRegistrationLifecycleTests = (
           pulse()
         }
 
-        while (turns.length > 0) turns.shift()!()
+        for (let step = 0; step < 4 && turns.length > 0; step++) turns.shift()!()
+        expect(turns.length).toBe(0)
         const finalNow = host.clock.now()
         const waitingAfterDrain = host.waiting()
         const timersAfterDrain = liveTimers
@@ -1223,17 +1226,19 @@ export const defineDeadlineRegistrationLifecycleTests = (
       for (const service of states) {
         const prefix = service === 'live-turn' || service === 'running-callback' ? ['wait'] : []
 
-        // Positive case: transient crossing at resume() (200 -> 0) admits `deadline` before resume() returns,
-        // so `deadline` takes an earlier ticket than the immediately registered `post-wait`.
-        const positive = runServiceCase(service, 200, 0)
-        expect(positive.seen).toEqual([...prefix, 'deadline', 'post-wait'])
-        expect(positive.finalNow).toBe(200)
-        expect(positive.waitingAfterDrain).toBe(0)
-        expect(positive.timersAfterDrain).toBe(0)
-        expect(positive.maxLiveTimers).toBeLessThanOrEqual(1)
-        expect(positive.maxQueuedTurns).toBeLessThanOrEqual(1)
-        expect(positive.liveTimers).toBe(0)
-        expect(positive.turns).toEqual([])
+        // Positive cases: both exact-equality boundary (100 -> 0) and overshoot (200 -> 0) crossings at resume()
+        // admit `deadline` before resume() returns, ahead of the immediately registered `post-wait`.
+        for (const crossingWall of [100, 200]) {
+          const positive = runServiceCase(service, crossingWall, 0)
+          expect(positive.seen).toEqual([...prefix, 'deadline', 'post-wait'])
+          expect(positive.finalNow).toBe(crossingWall)
+          expect(positive.waitingAfterDrain).toBe(0)
+          expect(positive.timersAfterDrain).toBe(0)
+          expect(positive.maxLiveTimers).toBeLessThanOrEqual(1)
+          expect(positive.maxQueuedTurns).toBeLessThanOrEqual(1)
+          expect(positive.liveTimers).toBe(0)
+          expect(positive.turns).toEqual([])
+        }
 
         // Negative control: below target at resume() (50), then crossing immediately after resume() returns (200)
         // before `post-wait` registration; `post-wait` still takes the earlier ticket ahead of `deadline`.
