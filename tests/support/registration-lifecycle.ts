@@ -1138,6 +1138,122 @@ export const defineDeadlineRegistrationLifecycleTests = (
       host.close()
     })
 
+    it('admits reached wall deadlines before resume() returns across all servicing states', () => {
+      type ServiceState = 'idle' | 'live-turn' | 'cancelled-turn' | 'running-callback'
+      const runServiceCase = (service: ServiceState, wallOnResume: number, wallAfterResume: number) => {
+        let wall = 0
+        let liveTimers = 0
+        let maxLiveTimers = 0
+        let maxQueuedTurns = 0
+        let recordingResumeReads = false
+        const resumeWallReads: number[] = []
+        const turns: Array<() => void> = []
+        const seen: string[] = []
+        const host = createController({
+          monotonic: () => 0,
+          wall: () => {
+            if (recordingResumeReads) resumeWallReads.push(wall)
+            return wall
+          },
+          turn: (run) => {
+            turns.push(run)
+            maxQueuedTurns = Math.max(maxQueuedTurns, turns.length)
+          },
+          timer: () => {
+            liveTimers++
+            maxLiveTimers = Math.max(maxLiveTimers, liveTimers)
+            let cancelled = false
+            return () => {
+              if (cancelled) return
+              cancelled = true
+              liveTimers--
+            }
+          },
+        })
+
+        const pulse = () => {
+          expect(turns.length).toBe(service === 'live-turn' || service === 'cancelled-turn' ? 1 : 0)
+          expect(liveTimers).toBe(service === 'idle' ? 1 : 0)
+          host.suspend()
+          expect(liveTimers).toBe(0)
+          wall = wallOnResume
+          const seenBeforeResume = seen.length
+          recordingResumeReads = true
+          try {
+            host.resume()
+          } finally {
+            recordingResumeReads = false
+          }
+          expect(resumeWallReads).toEqual([wallOnResume])
+          expect(seen.length).toBe(seenBeforeResume)
+          const expectedTurnsAtReturn = service === 'running-callback' ? 0 : (service === 'idle' ? (wallOnResume >= 100 ? 1 : 0) : 1)
+          const expectedTimersAtReturn = service === 'idle' && wallOnResume < 100 ? 1 : 0
+          expect(turns.length).toBe(expectedTurnsAtReturn)
+          expect(liveTimers).toBe(expectedTimersAtReturn)
+          wall = wallAfterResume
+          // Register a zero-delay competitor after wall has already transitioned post-resume:
+          // in the 200 -> 0 case, after(0) cannot rescue a missed read, so pre-return admission is
+          // required for `deadline` to take an earlier FIFO ticket ahead of `post-wait`.
+          host.clock.after(0, () => { seen.push('post-wait') })
+          expect(seen.length).toBe(seenBeforeResume)
+        }
+
+        host.clock.until(100, () => { seen.push('deadline') })
+        if (service !== 'idle') {
+          const cancel = host.clock.after(0, () => {
+            seen.push('wait')
+            if (service === 'running-callback') pulse()
+          })
+          if (service === 'cancelled-turn') cancel()
+        }
+        if (service === 'running-callback') {
+          expect(turns.length).toBe(1)
+          turns.shift()!()
+        } else {
+          pulse()
+        }
+
+        for (let step = 0; step < 4 && turns.length > 0; step++) turns.shift()!()
+        expect(turns.length).toBe(0)
+        const finalNow = host.clock.now()
+        const waitingAfterDrain = host.waiting()
+        const timersAfterDrain = liveTimers
+        host.close()
+        return { seen, finalNow, waitingAfterDrain, timersAfterDrain, maxLiveTimers, maxQueuedTurns, liveTimers, turns }
+      }
+
+      const states: readonly ServiceState[] = ['idle', 'live-turn', 'cancelled-turn', 'running-callback']
+      for (const service of states) {
+        const prefix = service === 'live-turn' || service === 'running-callback' ? ['wait'] : []
+
+        // Positive cases: both exact-equality boundary (100 -> 0) and overshoot (200 -> 0) crossings at resume()
+        // admit `deadline` before resume() returns, ahead of the immediately registered `post-wait`.
+        for (const crossingWall of [100, 200]) {
+          const positive = runServiceCase(service, crossingWall, 0)
+          expect(positive.seen).toEqual([...prefix, 'deadline', 'post-wait'])
+          expect(positive.finalNow).toBe(crossingWall)
+          expect(positive.waitingAfterDrain).toBe(0)
+          expect(positive.timersAfterDrain).toBe(0)
+          expect(positive.maxLiveTimers).toBeLessThanOrEqual(1)
+          expect(positive.maxQueuedTurns).toBeLessThanOrEqual(1)
+          expect(positive.liveTimers).toBe(0)
+          expect(positive.turns).toEqual([])
+        }
+
+        // Negative control: below target at resume() (50), then crossing immediately after resume() returns (200)
+        // before `post-wait` registration; `post-wait` still takes the earlier ticket ahead of `deadline`.
+        const control = runServiceCase(service, 50, 200)
+        expect(control.seen).toEqual([...prefix, 'post-wait', 'deadline'])
+        expect(control.finalNow).toBe(200)
+        expect(control.waitingAfterDrain).toBe(0)
+        expect(control.timersAfterDrain).toBe(0)
+        expect(control.maxLiveTimers).toBeLessThanOrEqual(1)
+        expect(control.maxQueuedTurns).toBeLessThanOrEqual(1)
+        expect(control.liveTimers).toBe(0)
+        expect(control.turns).toEqual([])
+      }
+    })
+
     it('preserves resumption wall observation, deferred reconciliation, ticket ordering, and replacement delivery during suspend() cancel() reentry', () => {
       const runCase = (wallOnResume: number, wallAfterResume: number, registerZeroWait = false) => {
         let wall = 0
